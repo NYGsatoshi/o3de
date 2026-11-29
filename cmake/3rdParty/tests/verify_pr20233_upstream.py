@@ -71,8 +71,8 @@ def main():
     package, expected = match.groups()
     records.update(base=BASE, package=package, expected_hash=expected, generator=generator,
                    candidate=ALT)
-    with tempfile.TemporaryDirectory(prefix="qt20233-") as temp:
-        root=Path(temp)
+    with tempfile.TemporaryDirectory(prefix="qt20233-", dir=os.environ.get("RUNNER_TEMP")) as temp:
+        root=Path(temp).resolve()
         archive=root/"qt.tar.xz"
         download("https://prod.packages.o3debinaries.org/"+package+".tar.xz",archive)
         records["archive_hash"]=sha(archive)
@@ -161,10 +161,14 @@ if(NOT tool_fail)
 endif()
 '''
         write(project/"CMakeLists.txt", content)
-        def case(name, foreign=None, stale=False, program=False, unrelated=False):
+        def case(name, foreign=None, stale=False, program=False, unrelated=False, full_config=False):
             env=os.environ.copy()
-            args=["cmake","-S",project,"-B",root/name,"-G",generator,"-A","x64",
+            args=["cmake","-S",project.as_posix(),"-B",(root/name).as_posix(),"-G",generator,"-A","x64",
                   "-DBUNDLE="+bundle.as_posix(),"-DCHECK_UNRELATED="+("ON" if unrelated else "OFF")]
+            # A separate clean case retains Qt deployment setup. Targeted lookup cases
+            # omit deferred deployment metadata, which is unrelated to the lookup assertions.
+            if not full_config:
+                args += ["-DQT_SKIP_SETUP_DEPLOYMENT=TRUE"]
             if foreign:
                 args += ["-DCMAKE_PREFIX_PATH="+foreign.as_posix()]
                 env["Qt6_ROOT"]=str(foreign)
@@ -175,12 +179,13 @@ endif()
                     args += ["-DCMAKE_PROGRAM_PATH="+(foreign/"bin").as_posix()]
                     env["PATH"]=str(foreign/"bin")+os.pathsep+env.get("PATH","")
             rc,log=run(args,name,env=env)
-            records[name]={"exit":rc,
+            records[name]={"exit":rc,"full_minimal_configuration":full_config,
                            "package_resolution":"PACKAGE_RESOLUTION_PASS" in log,
                            "executable_resolution":"EXECUTABLE_RESOLUTION_PASS" in log,
                            "unrelated_package": "UNRELATED_PACKAGE_PASS" in log if unrelated else None,
                            "external_config_selected":"EXTERNAL_QT_CONFIG_SELECTED" in log,
                            "external_executable_selected":"EXTERNAL_EXECUTABLE_PATH" in log}
+        case("baseline_clean_full_config",full_config=True)
         case("baseline_clean")
         case("baseline_prefix",external,unrelated=True)
         case("baseline_stale_cache",external,stale=True,unrelated=True)
@@ -190,12 +195,38 @@ endif()
             case("baseline_real_external_qt",Path(real_qt),stale=True,program=True)
         else:
             records["baseline_real_external_qt"]={"status":"NOT_RUN","reason":"Separate real Qt install unavailable"}
+        # If the exact external Qt Creator install is unavailable, use the actual
+        # earlier O3DE Qt release as a distinct second installation, NOT as a
+        # substitute for the reporter's LLVM-MinGW case.
+        older_qt = None
+        if not real_qt or not (Path(real_qt)/"lib/cmake/Qt6/Qt6Config.cmake").is_file():
+            try:
+                older_name = "qt-6.10.2-rev5-windows"
+                older_expected = "c45fc7c0f5c4c4055ee2b67748c2c1dd719a35812870316ccbb1c9952522eee3"
+                older_archive = root/"older-qt.tar.xz"
+                download("https://prod.packages.o3debinaries.org/"+older_name+".tar.xz", older_archive)
+                records["older_archive_hash"] = sha(older_archive)
+                if records["older_archive_hash"] != older_expected:
+                    raise RuntimeError("Older Qt archive checksum mismatch")
+                older_dir = root/"older-package"
+                older_dir.mkdir()
+                rc,_ = run(["cmake","-E","tar","xf",older_archive],"extract-older",cwd=older_dir)
+                if rc:
+                    raise RuntimeError("Older Qt extraction failed")
+                prefixes = [p.parent.parent.parent.parent for p in older_dir.rglob("Qt6Config.cmake")
+                            if p.parent.name == "Qt6" and p.parent.parent.name == "cmake"]
+                if len(prefixes) != 1:
+                    raise RuntimeError("Could not identify unique older Qt install")
+                older_qt = prefixes[0]
+                case("baseline_older_real_qt",older_qt,stale=True,program=True)
+            except Exception as exc:
+                records["baseline_older_real_qt"] = {"status":"NOT_RUN","reason":str(exc)}
         # Controlled transplant of only the referenced #415 delta (not a Qt 6.12.1 package test).
         candidate_file=root/"FindQt-candidate.cmake"
         download("https://raw.githubusercontent.com/o3de/3p-package-source/"+ALT+
                  "/package-system/Qt/FindQt.cmake",candidate_file)
         candidate=candidate_file.read_text(encoding="utf-8")
-        patched=original.decode("utf-8-sig")
+        patched=original.decode("utf-8-sig").replace("\r\n","\n")
         for var,tool in TOOLS.items():
             pattern=r"(?m)^find_program\("+re.escape(var)+r"\s+"+tool+r"\s+.*\)$"
             before=re.findall(pattern,patched)
@@ -209,14 +240,20 @@ endif()
             case("candidate_program_paths",external,stale=True,program=True,unrelated=True)
             if real_qt and (Path(real_qt)/"lib/cmake/Qt6/Qt6Config.cmake").is_file():
                 case("candidate_real_external_qt",Path(real_qt),stale=True,program=True)
+            if older_qt is not None:
+                case("candidate_older_real_qt",older_qt,stale=True,program=True)
         finally:
             module.write_bytes(original)
         # A reproduction is a finding, not success. Fail CI unless all baseline
         # package checks pass and baseline tools are actually isolated as well.
-        required=["baseline_clean","baseline_prefix","baseline_stale_cache","baseline_program_paths"]
+        required=["baseline_clean_full_config","baseline_clean","baseline_prefix","baseline_stale_cache","baseline_program_paths"]
         if "exit" in records.get("baseline_real_external_qt",{}):
             required.append("baseline_real_external_qt")
+        if "exit" in records.get("baseline_older_real_qt",{}):
+            required.append("baseline_older_real_qt")
         required.append("candidate_program_paths")
+        if "exit" in records.get("candidate_older_real_qt",{}):
+            required.append("candidate_older_real_qt")
         if "exit" in records.get("candidate_real_external_qt",{}):
             required.append("candidate_real_external_qt")
         return 0 if all(records[n]["exit"]==0 and records[n]["package_resolution"]
