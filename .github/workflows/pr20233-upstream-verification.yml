@@ -1,0 +1,63 @@
+name: PR 20233 upstream Qt verification
+
+on:
+  push:
+    branches:
+      - test/pr20233-upstream-baseline-20261129
+    paths:
+      - .github/workflows/pr20233-upstream-verification.yml
+      - cmake/3rdParty/tests/verify_pr20233_upstream.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-windows:
+    runs-on: windows-2025
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CMake and external Qt installer
+        run: python -m pip install cmake==4.2.3 aqtinstall
+      - name: Try separate Qt 6.11.1 installation
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'external-qt'
+          $architectures = python -m aqt list-qt windows desktop --arch 6.11.1
+          if ($LASTEXITCODE -eq 0 -and "$architectures" -match 'win64_llvm_mingw') {
+            python -m aqt install-qt windows desktop 6.11.1 win64_llvm_mingw -O "$root"
+            if ($LASTEXITCODE -eq 0) {
+              $config = Get-ChildItem "$root" -Recurse -Filter Qt6Config.cmake | Select-Object -First 1
+              if ($config) {
+                $qt = $config.Directory.Parent.Parent.Parent.FullName
+                "PR20233_EXTERNAL_QT=$qt" | Out-File -FilePath $env:GITHUB_ENV -Append
+              }
+            }
+          }
+          if ($LASTEXITCODE -ne 0) { Write-Warning 'Separate Qt installation unavailable; real external Qt case will be recorded as NOT_RUN.' }
+          exit 0
+      - name: Detect Visual Studio 2026
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (Test-Path $vswhere) {
+            $vs18 = & $vswhere -version '[18.0,19.0)' -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($vs18) { 'PR20233_VS18=1' | Out-File -FilePath $env:GITHUB_ENV -Append }
+          }
+      - name: Verify actual upstream Qt archive
+        run: python cmake/3rdParty/tests/verify_pr20233_upstream.py
+      - name: Upload complete test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr20233-upstream-windows-evidence
+          path: pr20233-evidence/
+          if-no-files-found: warn
+          retention-days: 14
