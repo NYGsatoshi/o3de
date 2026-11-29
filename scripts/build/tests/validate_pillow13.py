@@ -167,6 +167,63 @@ def runtime(version):
     require(ImageOps.exif_transpose(source).size == source.size, "EXIF")
     ImageDraw.Draw(source).text((1, 1), "O3DE", font=ImageFont.load_default(), fill="white")
     print("PASS JPEG/GIF/resize/EXIF/font rendering", flush=True)
+    shader_pixel_regression(version)
+
+
+
+def shader_pixel_regression(version):
+    """Execute the original screenshot-checking function; only engine buses are mocked."""
+    import ast
+    import tempfile
+    from types import SimpleNamespace
+    import numpy as np
+    from PIL import Image
+
+    path = ROOT / "AutomatedTesting/Levels/ShaderReloadTest/shader_reload_test.py"
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                 and node.name in ("UpdateShaderAndTestPixelResult", "ValidateImageExtension")]
+    require(len(functions) == 2, "ShaderReloadTest source changed")
+    extensions = next(node for node in tree.body if isinstance(node, ast.Assign)
+                      and any(isinstance(target, ast.Name)
+                              and target.id == "SUPPORTED_IMAGE_FILE_EXTENSIONS" for target in node.targets))
+    expected = (0, 152, 15)
+    cases = []
+    with tempfile.TemporaryDirectory() as temporary:
+        for suffix in (".ppm", ".bmp", ".tiff", ".tif", ".png"):
+            for matching in (True, False):
+                captures = []
+                color = expected if matching else (0, 1, 155)
+
+                def capture(*args):
+                    require(args[1] == "CaptureScreenshot", "Unexpected bus command")
+                    Image.new("RGB", (17, 13), color).save(args[2])
+                    captures.append(args[2])
+                    return SimpleNamespace(IsSuccess=lambda: True)
+
+                namespace = {
+                    "os": os, "np": np, "Image": Image,
+                    "FlipShaderColor": lambda unused: expected,
+                    "azgeneral": SimpleNamespace(idle_wait=lambda unused: None),
+                    "azatom": SimpleNamespace(FrameCaptureRequestBus=capture),
+                    "azbus": SimpleNamespace(Broadcast=object()),
+                }
+                executable = ast.Module(body=[extensions, *functions], type_ignores=[])
+                exec(compile(executable, str(path), "exec"), namespace)
+                shot = str(Path(temporary) / ("capture" + suffix))
+                require(namespace["ValidateImageExtension"](shot), "Unsupported expected extension")
+                observed = namespace["UpdateShaderAndTestPixelResult"]("unused", 0, 1, shot, 0, 0)
+                require(bool(observed) == matching, f"{suffix}: incorrect pixel comparison")
+                require(len(captures) == (1 if matching else 2), f"{suffix}: incorrect retry count")
+                cases.append({"extension": suffix, "matching": matching, "captures": len(captures)})
+    require(len(cases) == 10, "Incomplete shader cases")
+    # Keep a separate record for each version even in the upgrade job.
+    (REPORT / ("shader-pixel-" + version + ".json")).write_text(
+        json.dumps({"scope": "real source function with mocked Editor buses",
+                    "numpy": np.__version__, "pillow": version, "cases": cases}, indent=2),
+        encoding="utf-8")
+    print(f"PASS ShaderReloadTest pixel path: {len(cases)} cases with NumPy {np.__version__}", flush=True)
 
 
 def verify_installed(version, label, data):
