@@ -1,0 +1,134 @@
+name: PR 20233 full upstream engine configure
+on:
+  push:
+    branches: [test/pr20233-engine-configure-20261129]
+    paths: [.github/workflows/pr20233-engine-configure.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  configure:
+    runs-on: windows-2025
+    timeout-minutes: 55
+    env:
+      LY_PACKAGE_SERVER_URLS: https://prod.packages.o3debinaries.org
+      BASE_SHA: 7181a2633c77fffb63123c47752bef110b2bb01a
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 7181a2633c77fffb63123c47752bef110b2bb01a
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Prepare unmodified upstream checkout
+        id: prep
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force pr20233-engine-evidence | Out-Null
+          $sha = (git rev-parse HEAD).Trim()
+          $sha | Set-Content pr20233-engine-evidence/checkout.txt
+          if ($sha -ne $env:BASE_SHA) { throw "Incorrect baseline commit: $sha" }
+          if (git status --porcelain --untracked-files=no) { throw 'Tracked baseline modified' }
+          python -m pip install cmake==4.2.3
+          if ($LASTEXITCODE -ne 0) { throw 'CMake installation failed' }
+          cmake --version | Tee-Object pr20233-engine-evidence/cmake-version.txt
+          git lfs pull --include="*.ico,*.bmp" --exclude=""
+          if ($LASTEXITCODE -ne 0) {
+            git remote add upstream https://github.com/o3de/o3de.git
+            git lfs pull upstream --include="*.ico,*.bmp" --exclude=""
+            if ($LASTEXITCODE -ne 0) { throw 'Required LFS resources unavailable' }
+          }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs18 = & $vswhere -version '[18.0,19.0)' -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs18) { throw 'Visual Studio 18 (2026) required for issue reproduction' }
+          $thirdParty = Join-Path $env:RUNNER_TEMP 'o3de-20233-3p'
+          New-Item -ItemType Directory -Force $thirdParty | Out-Null
+          "LY_3RDPARTY_PATH=$thirdParty" | Out-File $env:GITHUB_ENV -Append
+          Get-PSDrive -PSProvider FileSystem | Out-String | Set-Content pr20233-engine-evidence/disk-before.txt
+      - name: Install earlier real Qt as independent external installation
+        id: external
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'external-qt-6.10.2'
+          New-Item -ItemType Directory -Force $root | Out-Null
+          $archive = Join-Path $env:RUNNER_TEMP 'qt-6.10.2-rev5-windows.tar.xz'
+          curl.exe --fail --location --retry 2 --output "$archive" "https://prod.packages.o3debinaries.org/qt-6.10.2-rev5-windows.tar.xz"
+          if ($LASTEXITCODE -ne 0) { throw 'External Qt download failed' }
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = 'c45fc7c0f5c4c4055ee2b67748c2c1dd719a35812870316ccbb1c9952522eee3'
+          "$actual  qt-6.10.2-rev5-windows.tar.xz" | Set-Content pr20233-engine-evidence/external-archive.sha256
+          if ($actual -ne $expected) { throw 'External package hash mismatch' }
+          Push-Location $root
+          try {
+            cmake -E tar xf "$archive"
+            if ($LASTEXITCODE -ne 0) { throw 'External package extraction failed' }
+          } finally { Pop-Location }
+          Remove-Item $archive
+          $config = @(Get-ChildItem $root -Recurse -Filter Qt6Config.cmake)
+          if ($config.Count -ne 1) { throw 'External Qt prefix not unique' }
+          $qt = $config[0].Directory.Parent.Parent.Parent.FullName.Replace('\','/')
+          "PR20233_EXTERNAL_QT=$qt" | Out-File $env:GITHUB_ENV -Append
+      - name: Bootstrap upstream Python
+        id: bootstrap
+        shell: pwsh
+        run: |
+          cmd /c python\get_python.bat 2>&1 | Tee-Object pr20233-engine-evidence/python-bootstrap.log
+          if ($LASTEXITCODE -ne 0) { throw 'O3DE Python bootstrap failed' }
+      - name: Full engine configure with separate real Qt
+        id: contaminated
+        timeout-minutes: 23
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $qt = $env:PR20233_EXTERNAL_QT
+          if (-not (Test-Path "$qt/lib/cmake/Qt6/Qt6Config.cmake")) { throw 'External Qt missing' }
+          $env:Qt6_ROOT = $qt
+          $env:CMAKE_PREFIX_PATH = $qt
+          $env:PATH = "$qt/bin;$env:PATH"
+          $build = Join-Path $env:RUNNER_TEMP 'engine-contaminated'
+          $params = @('-S','.','-B',$build,'-G','Visual Studio 18 2026','-A','x64',
+            '-DCMAKE_SYSTEM_VERSION=10.0','-DLY_PROJECTS=AutomatedTesting',
+            "-DLY_3RDPARTY_PATH=$env:LY_3RDPARTY_PATH",
+            '-DLY_PACKAGE_KEEP_AFTER_DOWNLOADING=OFF',
+            "-DCMAKE_PREFIX_PATH=$qt","-DCMAKE_PROGRAM_PATH=$qt/bin",
+            "-DQt6CoreTools_DIR:PATH=$qt/lib/cmake/Qt6CoreTools",
+            "-DQt6GuiTools_DIR:PATH=$qt/lib/cmake/Qt6GuiTools",
+            '--debug-find-pkg=Qt6,Qt6Core,Qt6CoreTools,Qt6GuiTools')
+          cmake @params 2>&1 | Tee-Object pr20233-engine-evidence/contaminated.log
+          $rc = $LASTEXITCODE
+          "$rc" | Set-Content pr20233-engine-evidence/contaminated.exit
+          if (Test-Path "$build/CMakeCache.txt") {
+            Select-String -Path "$build/CMakeCache.txt" -Pattern '^(Qt6.*_DIR|QT_MOC_EXECUTABLE|QT_UIC_EXECUTABLE|AUTORCC_EXECUTABLE|QT_LUPDATE_EXECUTABLE|QT_LRELEASE_EXECUTABLE):' | ForEach-Object { $_.Line } | Set-Content pr20233-engine-evidence/contaminated-qt-cache.txt
+          }
+          exit $rc
+      - name: Full engine clean configure control
+        if: always() && steps.bootstrap.outcome == 'success'
+        timeout-minutes: 23
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:Qt6_ROOT = $null
+          $env:CMAKE_PREFIX_PATH = $null
+          $build = Join-Path $env:RUNNER_TEMP 'engine-clean'
+          cmake -S . -B "$build" -G 'Visual Studio 18 2026' -A x64 '-DCMAKE_SYSTEM_VERSION=10.0' '-DLY_PROJECTS=AutomatedTesting' "-DLY_3RDPARTY_PATH=$env:LY_3RDPARTY_PATH" '-DLY_PACKAGE_KEEP_AFTER_DOWNLOADING=OFF' '--debug-find-pkg=Qt6,Qt6Core,Qt6CoreTools,Qt6GuiTools' 2>&1 | Tee-Object pr20233-engine-evidence/clean.log
+          $rc = $LASTEXITCODE
+          "$rc" | Set-Content pr20233-engine-evidence/clean.exit
+          if (Test-Path "$build/CMakeCache.txt") {
+            Select-String -Path "$build/CMakeCache.txt" -Pattern '^(Qt6.*_DIR|QT_MOC_EXECUTABLE|QT_UIC_EXECUTABLE|AUTORCC_EXECUTABLE|QT_LUPDATE_EXECUTABLE|QT_LRELEASE_EXECUTABLE):' | ForEach-Object { $_.Line } | Set-Content pr20233-engine-evidence/clean-qt-cache.txt
+          }
+          exit $rc
+      - name: Save configure evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pr20233-full-engine-configure
+          path: pr20233-engine-evidence/
+          if-no-files-found: error
+          retention-days: 30
