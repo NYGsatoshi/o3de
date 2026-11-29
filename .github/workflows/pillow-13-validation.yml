@@ -1,0 +1,88 @@
+name: Pillow 13 isolated validation
+
+on:
+  push:
+    branches:
+      - test/pillow-13-validation
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wheel-metadata:
+    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/test/pillow-13-validation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Audit exact old and new lockfiles against PyPI
+        run: python scripts/build/tests/validate_pillow13.py audit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pillow-pypi-audit
+          path: pillow-validation-results/
+          if-no-files-found: warn
+
+  bootstrap:
+    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/test/pillow-13-validation'
+    needs: wheel-metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            architecture: amd64,x86_64
+            mode: cold
+            label: windows-x64-cold
+          - os: ubuntu-24.04
+            architecture: x86_64,amd64
+            mode: cold
+            label: linux-x64-cold
+          - os: ubuntu-24.04-arm
+            architecture: aarch64,arm64
+            mode: cold
+            label: linux-arm64-cold
+          - os: macos-15
+            architecture: arm64,aarch64
+            mode: cold
+            label: macos-arm64-cold
+          - os: windows-2025
+            architecture: amd64,x86_64
+            mode: upgrade
+            label: windows-x64-upgrade
+          - os: ubuntu-24.04
+            architecture: x86_64,amd64
+            mode: upgrade
+            label: linux-x64-upgrade
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.label }}
+    timeout-minutes: 45
+    env:
+      PIP_NO_CACHE_DIR: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      PIP_INDEX_URL: https://pypi.org/simple
+      PYTHONNOUSERSITE: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify actual engine Python and Pillow, dependencies and regressions
+        run: python scripts/build/tests/validate_pillow13.py ${{ matrix.mode }} --arch ${{ matrix.architecture }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pillow-${{ matrix.label }}
+          path: pillow-validation-results/
+          if-no-files-found: warn
