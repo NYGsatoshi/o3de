@@ -1,0 +1,159 @@
+# Copyright (c) Contributors to the Open 3D Engine Project.
+# For complete copyright and license terms please see the LICENSE at the root of this distribution.
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+# Fork-only verification. Do not include this workflow in the upstream PR.
+name: Issue 20328 Win32 regression verification
+
+on:
+  push:
+    branches:
+      - verify/20328-win32-system-key-close
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-20328-win32-regression
+  cancel-in-progress: true
+
+jobs:
+  native-window:
+    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/verify/20328-win32-system-key-close'
+    name: Windows native window - fixed and baseline
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      BASE_SHA: ee1328408cf2445b3edfaeb234bdad127833a938
+      FIX_SHA: e0b960bdd3038e84111b4ed7b0a807ab963e7982
+      NATIVE_SOURCE: Code/Framework/AzFramework/Platform/Windows/AzFramework/Windowing/NativeWindow_Windows.cpp
+      LY_PACKAGE_SERVER_URLS: "https://prod.packages.o3debinaries.org;https://dev.packages.o3debinaries.org"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 16
+          persist-credentials: false
+          lfs: false
+
+      - name: Verify production source provenance
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor $env:BASE_SHA HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Base is not an ancestor' }
+          git merge-base --is-ancestor $env:FIX_SHA HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Fix is not an ancestor' }
+          $fixed = git rev-parse "$($env:FIX_SHA):$($env:NATIVE_SOURCE)"
+          if ($LASTEXITCODE -ne 0) { throw 'Missing fixed source' }
+          $actual = git rev-parse "HEAD:$($env:NATIVE_SOURCE)"
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $fixed) { throw 'Unexpected production source' }
+          Write-Host "HEAD: $(git rev-parse HEAD); production blob: $actual"
+          git diff --stat $env:BASE_SHA HEAD
+          git lfs install --local
+          if ($LASTEXITCODE -ne 0) { throw 'Git LFS initialization failed' }
+          git lfs pull --include "*.ico,*.bmp"
+          if ($LASTEXITCODE -ne 0) { throw 'Git LFS pull failed' }
+
+      - name: Set up CMake
+        uses: lukka/get-cmake@f176ccd3f28bda569c43aae4894f06b2435a3375 # v4.2.3
+        with:
+          cmakeVersion: "4.2.3"
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          toolset: "14.44"
+
+      - name: Bootstrap O3DE Python and configure
+        shell: pwsh
+        run: |
+          $thirdParty = Join-Path $env:GITHUB_WORKSPACE '3rdParty'
+          New-Item -ItemType Directory -Force $thirdParty | Out-Null
+          $env:LY_3RDPARTY_PATH = $thirdParty
+          "LY_3RDPARTY_PATH=$thirdParty" >> $env:GITHUB_ENV
+          & .\python\get_python.bat
+          if ($LASTEXITCODE -ne 0) { throw 'O3DE Python bootstrap failed' }
+          cmake --preset windows-vs -B build/verify-20328 -A x64 -T 'v143,version=14.44' "-DLY_3RDPARTY_PATH=$thirdParty" -DLY_DISABLE_TEST_MODULES=OFF -DLY_MONOLITHIC_GAME=OFF -DO3DE_TEST_IMPACT_NATIVE_TEST_TARGETS_ENABLED=OFF -DO3DE_TEST_IMPACT_PYTHON_TEST_TARGETS_ENABLED=OFF
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+
+      - name: Build real AzFramework.NativeUI.Tests
+        id: build
+        shell: pwsh
+        run: |
+          cmake --build build/verify-20328 --config profile --target AzFramework.NativeUI.Tests --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Fixed build failed' }
+
+      - name: Fixed source - all four tests must pass
+        id: fixed
+        shell: pwsh
+        run: |
+          $bin = (Resolve-Path 'build/verify-20328/bin/profile').Path
+          $reports = Join-Path $env:GITHUB_WORKSPACE 'issue-20328-results'
+          New-Item -ItemType Directory -Force $reports | Out-Null
+          $report = Join-Path $reports 'fixed.xml'
+          $filter = 'WindowModes/NativeWindowSystemKeyTest.AltF4DeactivatesWindowAndNotifiesListeners/*:NativeWindowTest.AltEnterStillTogglesFullscreen:NativeWindowTest.F4WithoutAltDoesNotCloseWindow'
+          $PSNativeCommandUseErrorActionPreference = $false
+          & "$bin\AzTestRunner.exe" "$bin\AzFramework.NativeUI.Tests.dll" AzRunUnitTests "--gtest_filter=$filter" "--gtest_output=xml:$report"
+          $code = $LASTEXITCODE
+          if (!(Test-Path $report)) { throw "Missing fixed XML; exit $code" }
+          [xml]$xml = Get-Content -Raw $report
+          $cases = @($xml.SelectNodes('//testcase'))
+          if ($cases.Count -ne 4) { throw "Expected exactly four executed tests, got $($cases.Count)" }
+          foreach ($case in $cases) {
+            if ($case.status -ne 'run' -or $case.result -ne 'completed' -or $case.SelectNodes('failure|skipped').Count -ne 0) {
+              throw "Fixed test did not pass: $($case.classname).$($case.name)"
+            }
+          }
+          if ($code -ne 0) { throw "Fixed test runner exit $code" }
+          Write-Host 'PASS: all four real NativeWindow regression cases'
+
+      - name: Baseline - same tests must reproduce the specific defect
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        shell: pwsh
+        run: |
+          # Keep the exact same test source; restore only the engine file under test.
+          git restore "--source=$env:BASE_SHA" -- $env:NATIVE_SOURCE
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to restore baseline source' }
+          $expected = git rev-parse "$($env:BASE_SHA):$($env:NATIVE_SOURCE)"
+          $actual = git hash-object $env:NATIVE_SOURCE
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $expected) { throw 'Baseline blob mismatch' }
+          cmake --build build/verify-20328 --config profile --target AzFramework.NativeUI.Tests --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline rebuild failed' }
+
+          $bin = (Resolve-Path 'build/verify-20328/bin/profile').Path
+          $reports = Join-Path $env:GITHUB_WORKSPACE 'issue-20328-results'
+          New-Item -ItemType Directory -Force $reports | Out-Null
+          $report = Join-Path $reports 'baseline.xml'
+          $filter = 'WindowModes/NativeWindowSystemKeyTest.AltF4DeactivatesWindowAndNotifiesListeners/*:NativeWindowTest.AltEnterStillTogglesFullscreen:NativeWindowTest.F4WithoutAltDoesNotCloseWindow'
+          $PSNativeCommandUseErrorActionPreference = $false
+          & "$bin\AzTestRunner.exe" "$bin\AzFramework.NativeUI.Tests.dll" AzRunUnitTests "--gtest_filter=$filter" "--gtest_output=xml:$report"
+          $code = $LASTEXITCODE
+          if (!(Test-Path $report)) { throw "Missing baseline XML; exit $code" }
+          [xml]$xml = Get-Content -Raw $report
+          $cases = @($xml.SelectNodes('//testcase'))
+          if ($cases.Count -ne 4) { throw "Expected exactly four executed baseline tests, got $($cases.Count)" }
+          $reproduced = 0
+          foreach ($case in $cases) {
+            if ($case.status -ne 'run' -or $case.result -ne 'completed' -or $case.SelectNodes('skipped').Count -ne 0) {
+              throw "Baseline test did not execute: $($case.name)"
+            }
+            $failures = @($case.SelectNodes('failure'))
+            if ($case.name -match '^AltF4DeactivatesWindowAndNotifiesListeners/[01]$') {
+              $messages = ($failures | ForEach-Object { $_.InnerText }) -join "\n"
+              if ($failures.Count -ne 2 -or $messages -notmatch 'nativeWindow\.IsActive\(\)' -or $messages -notmatch 'listener\.m_wasOnWindowClosedReceived' -or $messages -notmatch 'Actual:\s+true\s+Expected:\s+false' -or $messages -notmatch 'Actual:\s+false\s+Expected:\s+true') {
+                throw "Baseline did not reproduce the expected missing close notification: $($case.name)"
+              }
+              $reproduced++
+            } elseif ($failures.Count -ne 0) {
+              throw "Unexpected baseline control failure: $($case.name)"
+            }
+          }
+          if ($code -eq 0 -or $reproduced -ne 2) { throw 'Expected both Alt+F4 cases to fail before the fix' }
+          Write-Host 'PASS: baseline reproduced both failures; negative controls passed'
+
+      - name: Upload actual test reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: issue-20328-native-window-results
+          path: issue-20328-results/
+          if-no-files-found: warn
