@@ -232,7 +232,6 @@ namespace UnitTest
         EXPECT_TRUE(listener.m_wasOnWindowClosedReceived) << "Expected the OnWindowClosed notification to have occurred.";
     }
 
-
 #if defined(AZ_PLATFORM_WINDOWS) && !AZ_TRAIT_DISABLE_FAILED_NATIVE_WINDOWS_TESTS
     namespace
     {
@@ -242,7 +241,7 @@ namespace UnitTest
         {
             const LPARAM keyData = 1 | (static_cast<LPARAM>(MapVirtualKeyW(static_cast<UINT>(key), MAPVK_VK_TO_VSC)) << 16)
                 | (altDown ? (static_cast<LPARAM>(1) << 29) : 0);
-            SendMessageW(windowHandle, WM_SYSKEYDOWN, key, keyData);
+            SendMessageW(windowHandle, altDown ? WM_SYSKEYDOWN : WM_KEYDOWN, key, keyData);
 
             // DefWindowProc may post a system command rather than dispatch it synchronously.
             // Drain only messages belonging to this test's window, with a bounded loop.
