@@ -15,7 +15,7 @@ concurrency:
   group: pr20230-win-ap-${{ github.ref }}
   cancel-in-progress: false
 env:
-  PR_HEAD: da767b51405b6e74bcb4ccb481b8908dc1b30f12
+  PR_HEAD: 479d69645b87fcfddf7d6592b6e47b5532fc4278
   LY_PACKAGE_SERVER_URLS: https://prod.packages.o3debinaries.org;https://dev.packages.o3debinaries.org
 jobs:
   windows:

@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 env:
-  PR_REVISION: da767b51405b6e74bcb4ccb481b8908dc1b30f12
+  PR_REVISION: 479d69645b87fcfddf7d6592b6e47b5532fc4278
   LY_PACKAGE_SERVER_URLS: "https://prod.packages.o3debinaries.org;https://dev.packages.o3debinaries.org"
   LY_MIN_MEMORY_PER_CORE: "2097152"
   QT_QPA_PLATFORM: offscreen
