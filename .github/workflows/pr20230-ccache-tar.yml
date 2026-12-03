@@ -1,0 +1,165 @@
+# Copyright (c) Contributors to the Open 3D Engine Project.
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+name: PR20230 Windows ccache TAR compatibility
+on:
+  push:
+    branches: [test/pr20230-ccache-tar-20261204]
+    paths: [.github/workflows/pr20230-ccache-tar.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pr20230-ccache-tar
+  cancel-in-progress: false
+jobs:
+  ccache:
+    if: github.repository == 'NYGsatoshi/o3de'
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - name: Install matching ccache version
+        shell: pwsh
+        run: |
+          choco install ccache --version=4.14.4 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "ccache installation failed" }
+          $version = & ccache.exe --version
+          if ($LASTEXITCODE -ne 0 -or ($version -join ' ') -notmatch 'ccache version 4\.14\.4(?:\s|$)') { throw "Unexpected ccache version: $version" }
+          $version
+      - name: Ensure matching MSVC toolset
+        shell: pwsh
+        run: |
+          $installerDir = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer'
+          $vs = & (Join-Path $installerDir vswhere.exe) -latest -products '*' -version '[17.0,18.0)' -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vs) { throw 'Visual Studio 2022 not found' }
+          $compiler = Join-Path $vs 'VC\Tools\MSVC\14.44*\bin\Hostx64\x64\cl.exe'
+          if (-not (Test-Path $compiler)) {
+            $install = Start-Process (Join-Path $installerDir setup.exe) -ArgumentList ('modify --installPath "{0}" --add Microsoft.VisualStudio.Component.VC.14.44.x86.x64 --quiet --norestart' -f $vs) -Wait -PassThru
+            if ($install.ExitCode -notin 0,3010 -or -not (Test-Path $compiler)) { throw "MSVC 14.44 installation failed ($($install.ExitCode))" }
+          }
+      - name: Initialize MSVC
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          toolset: '14.44'
+      - name: Compare actual compiler cache restored through three TAR paths
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $root = Join-Path $env:RUNNER_TEMP 'p30ccache'
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'evidence'
+          New-Item -ItemType Directory -Force -Path $root,$evidence | Out-Null
+          Set-Location $root
+          $ccache = (Get-Command ccache.exe -ErrorAction Stop).Source
+          $compiler = (Get-Command cl.exe -ErrorAction Stop).Source
+          $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+          foreach ($exe in @($tar,$sevenZip)) {
+            if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing executable: $exe" }
+          }
+          function Invoke-Checked([string]$Exe,[string[]]$Arguments) {
+            & $Exe @Arguments | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "$Exe failed ($LASTEXITCODE): $Arguments" }
+          }
+          $env:CCACHE_DIR = Join-Path $root '.ccache'
+          $env:CCACHE_CONFIGPATH = Join-Path $root 'ccache.conf'
+          'compiler_check = mtime','max_size = 1G' | Set-Content -LiteralPath $env:CCACHE_CONFIGPATH -Encoding ascii
+          $env:CCACHE_LOGFILE = Join-Path $evidence 'seed.log'
+          Invoke-Checked $ccache @('--version')
+          Invoke-Checked $ccache @('--show-config')
+          Invoke-Checked $tar @('--version')
+          Invoke-Checked $sevenZip @('i')
+          Get-Item -LiteralPath $compiler | Select-Object FullName,Length,LastWriteTimeUtc,@{Name='Version';Expression={$_.VersionInfo.FileVersion}} | ConvertTo-Json | Set-Content (Join-Path $evidence 'compiler.json')
+          $n = 16
+          '#define FIXTURE_VALUE 123' | Set-Content fixture.h -Encoding ascii
+          for ($i = 0; $i -lt $n; $i++) {
+            '#include "fixture.h"', "int fixture_$i() { return FIXTURE_VALUE + $i; }" | Set-Content "fixture_$i.cpp" -Encoding ascii
+          }
+          function Read-Stats([string]$Name) {
+            $stats = @(& $ccache --print-stats)
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot read ccache stats' }
+            $stats | Set-Content (Join-Path $evidence "$Name.stats.txt")
+            $values = @{}
+            foreach ($line in $stats) {
+              if ($line -match '^(\S+)\s+(\d+)$') { $values[$Matches[1]] = [long]$Matches[2] }
+            }
+            foreach ($key in @('direct_cache_hit','preprocessed_cache_hit','cache_miss')) {
+              if (-not $values.ContainsKey($key)) { throw "Missing ccache counter: $key" }
+            }
+            return [pscustomobject]@{ hits = ($values['direct_cache_hit'] + $values['preprocessed_cache_hit']); misses = $values['cache_miss']; direct = $values['direct_cache_hit']; preprocessed = $values['preprocessed_cache_hit'] }
+          }
+          function Compile-Trial([string]$Name,[int]$ExpectedHits,[int]$ExpectedMisses) {
+            $env:CCACHE_LOGFILE = Join-Path $evidence "$Name.ccache.log"
+            Invoke-Checked $ccache @('--zero-stats','--cleanup')
+            $hashes = @()
+            for ($i = 0; $i -lt $n; $i++) {
+              $obj = "fixture_$i.obj"
+              if (Test-Path -LiteralPath $obj) { Remove-Item -LiteralPath $obj -Force }
+              Invoke-Checked $ccache @($compiler,'/nologo','/c','/O2',"/Fo$obj","fixture_$i.cpp")
+              if (-not (Test-Path -LiteralPath $obj -PathType Leaf)) { throw "Missing object $obj" }
+              $hashes += (Get-FileHash -LiteralPath $obj -Algorithm SHA256).Hash
+            }
+            $hashes | Set-Content (Join-Path $evidence "$Name.objects.sha256")
+            $stats = Read-Stats $Name
+            $stats | ConvertTo-Json | Set-Content (Join-Path $evidence "$Name.summary.json")
+            Write-Host ("{0}: {1} hits, {2} misses, {3} direct, {4} preprocessed" -f $Name,$stats.hits,$stats.misses,$stats.direct,$stats.preprocessed)
+            if ($stats.hits -ne $ExpectedHits -or $stats.misses -ne $ExpectedMisses) { throw "Unexpected cache counters for $Name" }
+          }
+          function Get-Manifest([string]$Path) {
+            $absolute = (Resolve-Path -LiteralPath $Path).Path
+            $items = @(Get-ChildItem -LiteralPath $absolute -Recurse -Force -File | Sort-Object FullName | ForEach-Object {
+              [ordered]@{ path = [IO.Path]::GetRelativePath($absolute,$_.FullName); bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
+            })
+            if ($items.Count -eq 0) { throw "Empty cache manifest: $Path" }
+            return (ConvertTo-Json -InputObject $items -Depth 3 -Compress)
+          }
+          function Copy-Cache([string]$Source,[string]$Destination) {
+            & robocopy.exe $Source $Destination /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Host
+            if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
+          }
+          Compile-Trial 'cold' 0 $n
+          Compile-Trial 'warm' $n 0
+          $snapshot = Join-Path $root 'snapshot'
+          Copy-Cache $env:CCACHE_DIR $snapshot
+          $manifest = Get-Manifest $snapshot
+          if ((Get-Manifest $env:CCACHE_DIR) -cne $manifest) { throw 'Snapshot differs from source cache' }
+          $manifest | Set-Content (Join-Path $evidence 'snapshot.manifest.json')
+          $legacy = Join-Path $root 'legacy.tar'
+          $modern = Join-Path $root 'modern.tar'
+          Invoke-Checked $tar @('--format=posix','-cpf',$legacy,'.ccache')
+          Invoke-Checked $sevenZip @('a','-ttar','-y',$modern,'.ccache')
+          foreach ($archive in @($legacy,$modern)) {
+            if (-not (Test-Path -LiteralPath $archive -PathType Leaf) -or (Get-Item -LiteralPath $archive).Length -le 0) { throw "Missing/empty archive: $archive" }
+          }
+          Get-FileHash -LiteralPath $legacy,$modern -Algorithm SHA256 | ConvertTo-Json | Set-Content (Join-Path $evidence 'archives.sha256.json')
+          $expectedObjects = Get-Content (Join-Path $evidence 'warm.objects.sha256') -Raw
+          $orders = @(
+            ,@('copy','legacy-tar','legacy-7zip','modern-7zip')
+            ,@('modern-7zip','legacy-7zip','legacy-tar','copy')
+          )
+          for ($round = 0; $round -lt $orders.Count; $round++) {
+            foreach ($mode in $orders[$round]) {
+              $name = "round$($round+1)-$mode"
+              Remove-Item -LiteralPath $env:CCACHE_DIR -Recurse -Force
+              switch ($mode) {
+                'copy' { Copy-Cache $snapshot $env:CCACHE_DIR }
+                'legacy-tar' { Invoke-Checked $tar @('-xpf',$legacy) }
+                'legacy-7zip' { Invoke-Checked $sevenZip @('x','-ttar','-y',"-o$root",$legacy) }
+                'modern-7zip' { Invoke-Checked $sevenZip @('x','-ttar','-y',"-o$root",$modern) }
+                default { throw "Unknown restore mode: $mode" }
+              }
+              $restored = Get-Manifest $env:CCACHE_DIR
+              $restored | Set-Content (Join-Path $evidence "$name.manifest.json")
+              if ($restored -cne $manifest) { throw "Restored cache differs before compilation: $name" }
+              Compile-Trial $name $n 0
+              if ((Get-Content (Join-Path $evidence "$name.objects.sha256") -Raw) -cne $expectedObjects) { throw "Object hash mismatch: $name" }
+            }
+          }
+          Write-Host 'PASS: every restored cache matches the snapshot and every compiler invocation hits the cache.'
+      - name: Upload raw evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pr20230-ccache-tar
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
