@@ -18,6 +18,8 @@
 #include <AzCore/Utils/Utils.h>
 #include <AzCore/Settings/SettingsRegistryImpl.h>
 #include <unittests/UnitTestUtils.h>
+#include <native/unittests/MockConnectionHandler.h>
+#include <AzCore/std/smart_ptr/make_shared.h>
 
 namespace UnitTests
 {
@@ -79,6 +81,157 @@ namespace UnitTests
         m_mockAPM = nullptr;
 
         LeakDetectionFixture::TearDown();
+    }
+
+
+    namespace
+    {
+        // Start connected, then simulate the connection disappearing while a request is in flight.
+        class RetryTestBuilder final : public AssetProcessor::Builder
+        {
+        public:
+            RetryTestBuilder(const AssetUtilities::QuitListener& quitListener, AZ::u32 connectionId)
+                : Builder(quitListener, AZ::Uuid::CreateRandom())
+            {
+                m_connectionId = connectionId;
+            }
+
+            void Disconnect()
+            {
+                m_connectionId = 0;
+            }
+        };
+
+        class RetryTestConnection final : public AssetProcessor::MockConnectionHandler
+        {
+        public:
+            explicit RetryTestConnection(RetryTestBuilder& builder)
+                : m_builder(builder)
+            {
+                BusConnect(builder.GetConnectionId());
+            }
+
+            unsigned int SendRequest(
+                const AzFramework::AssetSystem::BaseAssetProcessorMessage& /*message*/,
+                const AssetProcessor::ConnectionBusTraits::ResponseCallback& /*callback*/) override
+            {
+                ++m_requestCount;
+                m_builder.Disconnect();
+                return 1;
+            }
+
+            int m_requestCount = 0;
+
+        private:
+            RetryTestBuilder& m_builder;
+        };
+
+        class RetryTestBuilderManager final : public AssetProcessor::BuilderManagerBus::Handler
+        {
+        public:
+            explicit RetryTestBuilderManager(AssetProcessor::BuilderPurpose purpose)
+                : m_purpose(purpose)
+            {
+                BusConnect();
+            }
+
+            ~RetryTestBuilderManager() override
+            {
+                BusDisconnect();
+            }
+
+            AssetProcessor::BuilderRef GetBuilder(AssetProcessor::BuilderPurpose purpose) override
+            {
+                EXPECT_EQ(purpose, m_purpose);
+                const size_t index = m_acquisitionCount++;
+                if (index < m_builders.size())
+                {
+                    return AssetProcessor::BuilderRef(m_builders[index]);
+                }
+                return {};
+            }
+
+            AZStd::vector<AZStd::shared_ptr<RetryTestBuilder>> m_builders;
+            size_t m_acquisitionCount = 0;
+
+        private:
+            AssetProcessor::BuilderPurpose m_purpose;
+        };
+    } // namespace
+
+    class ExternalBuilderRetryTest : public ApplicationManagerTest
+    {
+    protected:
+        void RunLostConnectionTest(AssetProcessor::BuilderPurpose purpose, int builderCount)
+        {
+            AssetUtilities::QuitListener quitListener;
+            RetryTestBuilderManager builderManager(purpose);
+            AZStd::vector<AZStd::unique_ptr<RetryTestConnection>> connections;
+            for (int index = 0; index < builderCount; ++index)
+            {
+                auto builder = AZStd::make_shared<RetryTestBuilder>(quitListener, static_cast<AZ::u32>(index + 1));
+                connections.push_back(AZStd::make_unique<RetryTestConnection>(*builder));
+                builderManager.m_builders.push_back(AZStd::move(builder));
+            }
+
+            AssetBuilderSDK::AssetBuilderDesc desc;
+            desc.m_name = "External builder retry test";
+            desc.m_busId = AZ::Uuid::CreateRandom();
+            desc.m_builderType = AssetBuilderSDK::AssetBuilderDesc::AssetBuilderType::External;
+            m_applicationManager->RegisterBuilderInformation(desc);
+            AssetBuilderSDK::AssetBuilderDesc registeredDesc;
+            ASSERT_TRUE(m_applicationManager->FindBuilderInformation(desc.m_busId, registeredDesc));
+
+            if (purpose == AssetProcessor::BuilderPurpose::CreateJobs)
+            {
+                AssetBuilderSDK::CreateJobsRequest request;
+                AssetBuilderSDK::CreateJobsResponse response;
+                ASSERT_TRUE(registeredDesc.m_createJobFunction);
+                AZ_TEST_START_TRACE_SUPPRESSION;
+                registeredDesc.m_createJobFunction(request, response);
+                AZ_TEST_STOP_TRACE_SUPPRESSION(builderCount);
+                EXPECT_EQ(response.m_result, AssetBuilderSDK::CreateJobsResultCode::Failed);
+                EXPECT_TRUE(response.m_createJobOutputs.empty());
+            }
+            else
+            {
+                AssetBuilderSDK::ProcessJobRequest request;
+                AssetBuilderSDK::ProcessJobResponse response;
+                ASSERT_TRUE(registeredDesc.m_processJobFunction);
+                AZ_TEST_START_TRACE_SUPPRESSION;
+                registeredDesc.m_processJobFunction(request, response);
+                AZ_TEST_STOP_TRACE_SUPPRESSION(builderCount);
+                EXPECT_EQ(response.m_resultCode, AssetBuilderSDK::ProcessJobResult_Failed);
+                EXPECT_TRUE(response.m_outputProducts.empty());
+            }
+
+            // Every available builder was used once, then acquisition failed. No extra retry is possible.
+            EXPECT_EQ(builderManager.m_acquisitionCount, static_cast<size_t>(builderCount + 1));
+            for (const auto& connection : connections)
+            {
+                EXPECT_EQ(connection->m_requestCount, 1);
+            }
+        }
+    };
+
+    TEST_F(ExternalBuilderRetryTest, CreateJobs_NoReplacementBuilder_ReturnsFailure)
+    {
+        RunLostConnectionTest(AssetProcessor::BuilderPurpose::CreateJobs, 1);
+    }
+
+    TEST_F(ExternalBuilderRetryTest, ProcessJob_NoReplacementBuilder_ReturnsFailure)
+    {
+        RunLostConnectionTest(AssetProcessor::BuilderPurpose::ProcessJob, 1);
+    }
+
+    TEST_F(ExternalBuilderRetryTest, CreateJobs_ReplacementBuilderAvailable_Retries)
+    {
+        RunLostConnectionTest(AssetProcessor::BuilderPurpose::CreateJobs, 2);
+    }
+
+    TEST_F(ExternalBuilderRetryTest, ProcessJob_ReplacementBuilderAvailable_Retries)
+    {
+        RunLostConnectionTest(AssetProcessor::BuilderPurpose::ProcessJob, 2);
     }
 
     using BatchApplicationManagerTest = ::UnitTest::LeakDetectionFixture;
