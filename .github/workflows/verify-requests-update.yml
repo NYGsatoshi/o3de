@@ -1,0 +1,138 @@
+name: Validate requests dependency update
+on:
+  push:
+    branches:
+      - verify/update-requests
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  requests-focused:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: '3.15.2'
+          - os: windows-latest
+            python: '3.15.2'
+          - os: macos-latest
+            python: '3.15.2'
+          - os: ubuntu-latest
+            python: '3.10.13'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: python/requirements.txt
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Select exact hashed requests dependency closure
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          source = Path("python/requirements.txt").read_text(encoding="utf-8")
+          names = ("requests", "certifi", "charset-normalizer", "idna", "urllib3")
+          blocks = []
+          for name in names:
+              matches = re.findall(r"^" + re.escape(name) + r"==[^\n]*(?:\n[ \t]+--hash=sha256:[0-9a-f]{64}[^\n]*)*", source, re.M)
+              assert len(matches) == 1, (name, matches)
+              assert "--hash=sha256:" in matches[0], name
+              blocks.append(matches[0].rstrip(" \\"))
+          assert blocks[0].startswith("requests==2.34.2 "), blocks[0]
+          Path("requests-locked.txt").write_text("\n".join(blocks) + "\n", encoding="utf-8")
+          PY
+      - name: Install pinned dependencies and validate metadata
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r requests-locked.txt
+          python -m pip check
+      - name: Exercise requests GET, redirect, streaming, JSON, POST and HTTP errors
+        shell: bash
+        run: |
+          python - <<'PY'
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          import json
+          import threading
+          import requests
+          from requests.adapters import HTTPAdapter
+          from urllib3.util.retry import Retry
+
+          assert requests.__version__ == "2.34.2"
+          class Handler(BaseHTTPRequestHandler):
+              def reply(self, status, data):
+                  self.send_response(status)
+                  self.send_header("Content-Type", "application/json")
+                  self.send_header("Content-Length", str(len(data)))
+                  self.end_headers()
+                  self.wfile.write(data)
+              def do_GET(self):
+                  if self.path == "/redirect":
+                      self.send_response(302)
+                      self.send_header("Location", "/ok")
+                      self.send_header("Content-Length", "0")
+                      self.end_headers()
+                  elif self.path == "/missing":
+                      self.reply(404, b"{}")
+                  else:
+                      self.reply(200, b'{"ok": true}')
+              def do_POST(self):
+                  data = self.rfile.read(int(self.headers["Content-Length"]))
+                  self.reply(201, data)
+
+          server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+          worker = threading.Thread(target=server.serve_forever, daemon=True)
+          worker.start()
+          base = f"http://127.0.0.1:{server.server_port}"
+          try:
+              with requests.Session() as session:
+                  session.trust_env = False
+                  session.mount("http://", HTTPAdapter(max_retries=Retry(total=1)))
+                  response = session.get(base + "/redirect", timeout=5)
+                  assert response.history[0].status_code == 302
+                  assert response.json() == {"ok": True}
+                  with session.get(base + "/ok", stream=True, timeout=5) as response:
+                      assert json.loads(b"".join(response.iter_content(3))) == {"ok": True}
+                  response = session.post(base + "/ok", json={"name": "asset"}, timeout=5)
+                  assert response.status_code == 201
+                  assert response.json() == {"name": "asset"}
+                  response = session.get(base + "/missing", timeout=5)
+                  try:
+                      response.raise_for_status()
+                  except requests.HTTPError:
+                      pass
+                  else:
+                      raise AssertionError("Expected HTTPError")
+              assert requests.certs.where()
+              print("PASS: requests HTTP smoke tests")
+          finally:
+              server.shutdown()
+              worker.join(timeout=5)
+              server.server_close()
+          PY
+  full-engine-lock:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: python/requirements.txt
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.15.2'
+      - name: Install exact engine requirements and check dependencies
+        run: |
+          python -m pip install --require-hashes -r python/requirements.txt
+          python -m pip check
+          python -c "import requests; assert requests.__version__ == '2.34.2'; print(requests.__version__)"
