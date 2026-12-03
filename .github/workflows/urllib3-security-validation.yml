@@ -1,0 +1,93 @@
+name: urllib3 isolated validation
+
+on:
+  push:
+    branches:
+      - test/urllib3-security-validation
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  artifact-audit:
+    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/test/urllib3-security-validation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - run: python scripts/build/tests/validate_urllib3_update.py audit
+
+  dependency-smoke:
+    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/test/urllib3-security-validation'
+    needs: artifact-audit
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: '3.15'
+          - os: ubuntu-24.04-arm
+            python: '3.15'
+          - os: windows-2025
+            python: '3.15'
+          - os: macos-15
+            python: '3.10'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Resolve and install exact hashed HTTP stack
+        run: python scripts/build/tests/validate_urllib3_update.py install
+      - name: Exercise requests and AWS SDK
+        run: python scripts/build/tests/validate_urllib3_update.py smoke
+
+  engine-bootstrap:
+    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/test/urllib3-security-validation'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      PIP_NO_CACHE_DIR: '1'
+      PIP_INDEX_URL: https://pypi.org/simple
+      PYTHONNOUSERSITE: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Bootstrap engine Python (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash python/get_python.sh
+      - name: Bootstrap engine Python (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: call python\get_python.bat
+      - name: Verify engine Python and run O3DE tests (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          bash python/python.sh scripts/build/tests/validate_urllib3_update.py smoke
+          bash python/python.sh -m pip check
+          bash python/python.sh -m pytest scripts/o3de/tests/test_download.py scripts/o3de/tests/test_repo.py
+      - name: Verify engine Python and run O3DE tests (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call python\python.cmd scripts/build/tests/validate_urllib3_update.py smoke || exit /b 1
+          call python\python.cmd -m pip check || exit /b 1
+          call python\python.cmd -m pytest scripts/o3de/tests/test_download.py scripts/o3de/tests/test_repo.py || exit /b 1
