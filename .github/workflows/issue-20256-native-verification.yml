@@ -1,0 +1,121 @@
+# Copyright (c) Contributors to the Open 3D Engine Project.
+# For complete copyright and license terms please see the LICENSE at the root of this distribution.
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+# Fork-only verification. Do not include this workflow in the upstream PR.
+name: Issue 20256 native Asset Processor verification
+
+on:
+  push:
+    branches:
+      - verify/20256-builder-retry
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-20256-native-regression
+  cancel-in-progress: true
+
+jobs:
+  native-linux:
+    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/verify/20256-builder-retry'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      BASE_SHA: 8227a4d409b6ff065f972820747b669aef467ce0
+      FIX_SHA: 6a733c6b114fddb13b3af85ae62a619bbfd950be
+      TEST_SHA: 6fc4523a8966bf3e67e816254c780536b56dc52c
+      NATIVE_SOURCE: Code/Tools/AssetProcessor/native/utilities/ApplicationManagerBase.cpp
+      TEST_SOURCE: Code/Tools/AssetProcessor/native/tests/ApplicationManagerTests.cpp
+      LY_PACKAGE_SERVER_URLS: "https://prod.packages.o3debinaries.org;https://dev.packages.o3debinaries.org"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Check disk space
+        id: disk
+        run: |
+          available=$(df "$GITHUB_WORKSPACE" --output=avail --block-size=1G | tail -1)
+          if [ "$available" -lt 70 ]; then
+            echo "resize=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Maximize build space
+        if: steps.disk.outputs.resize == 'true'
+        uses: easimon/maximize-build-space@fc881a613ad2a34aca9c9624518214ebc21dfc0c # v10
+        with:
+          root-reserve-mb: 8000
+          swap-size-mb: 200
+          remove-dotnet: true
+          remove-haskell: true
+          remove-codeql: true
+          remove-docker-images: true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 16
+          persist-credentials: false
+          lfs: false
+      - name: Verify exact source provenance
+        run: |
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git merge-base --is-ancestor "$FIX_SHA" HEAD
+          git merge-base --is-ancestor "$TEST_SHA" HEAD
+          test "$(git rev-parse "HEAD:$NATIVE_SOURCE")" = "$(git rev-parse "$FIX_SHA:$NATIVE_SOURCE")"
+          test "$(git rev-parse "HEAD:$TEST_SOURCE")" = "$(git rev-parse "$TEST_SHA:$TEST_SOURCE")"
+          git diff --check "$BASE_SHA" HEAD
+          git diff --stat "$BASE_SHA" HEAD
+          git lfs install --local
+          git lfs pull --include "*.ico,*.bmp"
+      - name: Set up CMake
+        uses: lukka/get-cmake@f176ccd3f28bda569c43aae4894f06b2435a3375 # v4.2.3
+        with:
+          cmakeVersion: "4.2.3"
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 gcc-13 g++-13 ninja-build \
+            libglu1-mesa-dev libegl1 libxcb-xinerama0 libxcb-xinput0 libfontconfig1-dev \
+            libcurl4-openssl-dev libpcre2-16-0 libssl-dev libxcb-xkb-dev libxkbcommon-x11-dev \
+            libxkbcommon-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-image0-dev \
+            libxcb-randr0-dev libxcb-keysyms1-dev libxcb-cursor0 xxd zlib1g-dev \
+            mesa-common-dev libunwind-dev libwayland-dev libwayland-cursor0 wayland-protocols \
+            libwayland-bin libevdev-dev libevdev2 xvfb
+          clang-18 --version
+          g++-13 --version
+          df -h
+      - name: Configure O3DE
+        run: |
+          mkdir -p 3rdParty .o3de
+          if [ ! -e "$HOME/.o3de" ]; then
+            ln -s "$PWD/.o3de" "$HOME/.o3de"
+          fi
+          ./python/get_python.sh
+          cmake --preset linux-default -B build/verify-20256 \
+            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DLY_3RDPARTY_PATH="$PWD/3rdParty" -DLY_PROJECTS=AutomatedTesting \
+            -DLY_DISABLE_TEST_MODULES=OFF -DLY_MONOLITHIC_GAME=OFF \
+            -DLY_STRIP_DEBUG_SYMBOLS=ON -DLY_PARALLEL_LINK_JOBS=1 \
+            -DO3DE_TEST_IMPACT_NATIVE_TEST_TARGETS_ENABLED=OFF \
+            -DO3DE_TEST_IMPACT_PYTHON_TEST_TARGETS_ENABLED=OFF
+      - name: Build real AssetProcessor.Tests
+        id: build
+        run: |
+          cmake --build build/verify-20256 --config profile --target AssetProcessor.Tests AzTestRunner --parallel 2
+      - name: Fixed source - four regression cases and existing builder manager test
+        run: |
+          mkdir -p issue-20256-results
+          python3 scripts/verify-issue-20256.py fixed
+      - name: Baseline - same native tests must reproduce the specific crash
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        run: |
+          git restore --source="$BASE_SHA" -- "$NATIVE_SOURCE"
+          test "$(git hash-object "$NATIVE_SOURCE")" = "$(git rev-parse "$BASE_SHA:$NATIVE_SOURCE")"
+          test "$(git hash-object "$TEST_SOURCE")" = "$(git rev-parse "$TEST_SHA:$TEST_SOURCE")"
+          cmake --build build/verify-20256 --config profile --target AssetProcessor.Tests AzTestRunner --parallel 2
+          mkdir -p issue-20256-results
+          python3 scripts/verify-issue-20256.py baseline
+      - name: Upload native test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: issue-20256-linux-results
+          path: issue-20256-results/
+          if-no-files-found: warn
