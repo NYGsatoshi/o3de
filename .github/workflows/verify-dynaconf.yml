@@ -1,0 +1,35 @@
+name: Verify DCCsi Dynaconf
+on:
+  push:
+    branches:
+      - verify/dynaconf
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022]
+        python: ['3.8', '3.9', '3.10', '3.11']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            Gems/AtomLyIntegration/TechnicalArt/DccScriptingInterface
+            .github/verification
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install pinned DCCsi requirements
+        run: python -m pip install --require-hashes -r Gems/AtomLyIntegration/TechnicalArt/DccScriptingInterface/requirements.txt
+      - name: Check installed dependencies
+        run: python -m pip check
+      - name: Exercise DCCsi configuration APIs
+        run: python .github/verification/dynaconf_smoke.py
