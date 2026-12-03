@@ -1,0 +1,56 @@
+# Fork-only qualification; do not merge upstream.
+name: Certifi 2026.11.20 qualification
+on:
+  push:
+    branches:
+      - test/certifi-2026.11.20
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  PIP_INDEX_URL: https://pypi.org/simple
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  PYTHONNOUSERSITE: '1'
+jobs:
+  isolated:
+    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/test/certifi-2026.11.20'
+    name: Isolated Certifi / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            **/requirements.txt
+            /scripts/build/tests/validate_certifi_update.py
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.10'
+      - name: Verify exact changes, PyPI hashes, CA removal and Requests
+        run: python scripts/build/tests/validate_certifi_update.py isolated
+  engine:
+    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/test/certifi-2026.11.20'
+    name: Engine bootstrap / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Verify O3DE's actual bundled Python bootstrap
+        run: python scripts/build/tests/validate_certifi_update.py engine
