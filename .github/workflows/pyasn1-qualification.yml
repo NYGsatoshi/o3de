@@ -1,0 +1,178 @@
+# Fork-only qualification. Do not merge upstream.
+name: pyasn1 0.6.5 qualification
+
+on:
+  push:
+    branches:
+      - test/pyasn1-0.6.5-20261203
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualification:
+    name: pyasn1 / ${{ matrix.platform }} / ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            python: '3.8'
+            platform: Common
+            rsa: '4.7'
+            previous: '0.4.8'
+          - os: macos-latest
+            python: '3.10'
+            platform: Common
+            rsa: '4.7'
+            previous: '0.4.8'
+          - os: windows-latest
+            python: '3.10'
+            platform: Windows
+            rsa: '4.9'
+            previous: '0.5.0'
+    env:
+      BASE: 8227a4d409b6ff065f972820747b669aef467ce0
+      CANDIDATE: b43776c2f0f2b91343f7133489c2f8f0435e5694
+      PLATFORM: ${{ matrix.platform }}
+      RSA_VERSION: ${{ matrix.rsa }}
+      PREVIOUS: ${{ matrix.previous }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/build/build_node/Platform/Common/requirements.txt
+            /scripts/build/build_node/Platform/Windows/requirements.txt
+          lfs: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Verify exact lock diff and install hashed pyasn1 and RSA closure
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          import pathlib
+          import re
+          import subprocess
+          import sys
+          import venv
+
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "pyasn1-qualification"
+          root.mkdir()
+          lock = pathlib.Path("scripts/build/build_node/Platform") / os.environ["PLATFORM"] / "requirements.txt"
+          for commit in (os.environ["BASE"], os.environ["CANDIDATE"]):
+              subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", commit], check=True)
+
+          def git_file(commit):
+              return subprocess.check_output(["git", "show", commit + ":" + lock.as_posix()])
+
+          baseline = git_file(os.environ["BASE"])
+          expected = git_file(os.environ["CANDIDATE"])
+          actual = subprocess.check_output(["git", "show", "HEAD:" + lock.as_posix()])
+          assert actual == expected, "Workflow is not testing the exact production lock"
+          continuation = chr(92)
+
+          def stanza(data, name, version):
+              lines = data.decode("utf-8").splitlines()
+              header = name + "==" + version + " " + continuation
+              indices = [i for i, line in enumerate(lines) if line == header]
+              assert len(indices) == 1, (name, version, indices)
+              index = indices[0]
+              hashes = lines[index + 1:index + 3]
+              assert len(hashes) == 2 and hashes[0].endswith(" " + continuation)
+              assert all(re.fullmatch(r"    --hash=sha256:[0-9a-f]{64}( \\)?", line) for line in hashes)
+              block = "\n".join([header, hashes[0], hashes[1].rstrip(" " + continuation)])
+              return lines[:index] + lines[index + 3:], block, hashes
+
+          unchanged_base, _, _ = stanza(baseline, "pyasn1", os.environ["PREVIOUS"])
+          unchanged_candidate, asn, hashes = stanza(actual, "pyasn1", "0.6.5")
+          assert unchanged_base == unchanged_candidate, "Unrelated lock changes"
+          assert {line.split(":")[-1].rstrip(" " + continuation) for line in hashes} == {
+              "4017b0fce125096b8573b39c989fdb1a4b19cf761e683398184550fea0e66587",
+              "6b11616a6bcf3a40e635f082bb232fa57b5e0dd7f517bd7ddd69ec3794508a47",
+          }
+          _, rsa_block, _ = stanza(actual, "rsa", os.environ["RSA_VERSION"])
+          (root / "baseline.txt").write_bytes(baseline)
+          (root / "candidate.txt").write_bytes(actual)
+          (root / "closure.txt").write_text(asn + "\n" + rsa_block + "\n", encoding="utf-8")
+          venv.EnvBuilder(with_pip=True).create(str(root / "venv"))
+          python = root / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+          subprocess.run([str(python), "-m", "pip", "install", "--upgrade", "pip"], check=True)
+          subprocess.run([str(python), "-m", "pip", "install", "--require-hashes",
+                          "--only-binary=:all:", "-r", str(root / "closure.txt")], check=True)
+          subprocess.run([str(python), "-m", "pip", "check"], check=True)
+          print("PASS: exact diff, official hashes, and dependency closure")
+          PY
+      - name: Exercise ASN.1 codecs and existing RSA pins
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          import pathlib
+          import subprocess
+
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "pyasn1-qualification"
+          python = root / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+          subprocess.run([str(python), "-c", '''
+          import importlib.metadata as metadata
+          import os
+          import rsa
+          from pyasn1.type import univ
+          from pyasn1.codec.ber import encoder as ber_encoder, decoder as ber_decoder
+          from pyasn1.codec.cer import encoder as cer_encoder, decoder as cer_decoder
+          from pyasn1.codec.der import encoder as der_encoder, decoder as der_decoder
+
+          assert metadata.version("pyasn1") == "0.6.5"
+          assert metadata.version("rsa") == os.environ["RSA_VERSION"]
+          for encoder, decoder in ((ber_encoder, ber_decoder), (cer_encoder, cer_decoder),
+                                   (der_encoder, der_decoder)):
+              for value in (univ.Integer(42), univ.OctetString(b"O3DE"),
+                            univ.ObjectIdentifier("1.2.840.113549.1.1.1")):
+                  decoded, remainder = decoder.decode(encoder.encode(value), asn1Spec=value.clone())
+                  assert decoded == value and remainder == b""
+          public, private = rsa.newkeys(2048)
+          message = b"O3DE build-node qualification"
+          for format in ("DER", "PEM"):
+              restored_private = rsa.PrivateKey.load_pkcs1(private.save_pkcs1(format), format)
+              restored_public = rsa.PublicKey.load_pkcs1(public.save_pkcs1(format), format)
+              assert restored_private == private and restored_public == public
+              signature = rsa.sign(message, restored_private, "SHA-256")
+              assert rsa.verify(message, signature, restored_public) == "SHA-256"
+          print("PASS: codec round trips and RSA key serialization/sign/verify")
+          '''], check=True)
+          PY
+      - name: Compare baseline and candidate full-lock resolution
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          import pathlib
+          import subprocess
+
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "pyasn1-qualification"
+          python = root / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+          results = {}
+          for label in ("baseline", "candidate"):
+              print("::group::" + label + " full-lock resolution", flush=True)
+              try:
+                  result = subprocess.run(
+                      [str(python), "-m", "pip", "install", "--dry-run", "--ignore-installed",
+                       "--require-hashes", "-r", str(root / (label + ".txt"))],
+                      timeout=300, check=False)
+                  results[label] = result.returncode
+              except subprocess.TimeoutExpired:
+                  results[label] = "timeout"
+              finally:
+                  print("::endgroup::", flush=True)
+          print("Full-lock resolution:", results)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("### Full-lock resolution\n\n" + str(results) + "\n")
+          if any(result != 0 for result in results.values()):
+              raise RuntimeError("Full-lock qualification incomplete; inspect both logs. No failure waived.")
+          PY
