@@ -15,7 +15,7 @@ LOCK = Path("python/requirements.txt")
 EXPECTED = "2.8.0"
 PACKAGES = {
     "urllib3", "requests", "boto3", "botocore", "s3transfer", "certifi",
-    "charset-normalizer", "idna", "jmespath", "python-dateutil", "six",
+    "charset-normalizer", "idna", "jmespath", "python-dateutil", "six", "packaging",
 }
 
 
@@ -75,6 +75,7 @@ def smoke():
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from importlib.metadata import version
+    from packaging.version import Version
     import boto3
     import botocore.httpsession
     from botocore.stub import Stubber
@@ -84,7 +85,7 @@ def smoke():
     import urllib3
 
     for name, (expected, _) in locked_packages().items():
-        assert version(name) == expected, (name, version(name), expected)
+        assert Version(version(name)) == Version(expected), (name, version(name), expected)
     assert urllib3.__version__ == EXPECTED
     assert ssl.OPENSSL_VERSION_INFO >= (1, 1, 1)
     print(sys.version, ssl.OPENSSL_VERSION)
