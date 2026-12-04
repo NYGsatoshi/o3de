@@ -1,0 +1,235 @@
+# Copyright (c) Contributors to the Open 3D Engine Project.
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+name: PR20230 full AutomatedTesting paired comparison
+on:
+  push:
+    branches: [test/pr20230-full-project-paired-20261205]
+    paths:
+      - .github/workflows/pr20230-full-project-paired.yml
+      - scripts/build/tests/pr20230_full_project_compare.py
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pr20230-full-project-paired
+  cancel-in-progress: false
+env:
+  PR_HEAD: ce0ac419d7af988d926a4166b39cace2050390fb
+  LY_PACKAGE_SERVER_URLS: https://prod.packages.o3debinaries.org;https://dev.packages.o3debinaries.org
+jobs:
+  windows:
+    if: github.repository == 'NYGsatoshi/o3de'
+    runs-on: windows-2022
+    timeout-minutes: 355
+    steps:
+      - name: Checkout verification scripts
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: checks
+          sparse-checkout: scripts/build/tests
+          persist-credentials: false
+
+      - name: Checkout the exact PR source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: NYGsatoshi/o3de
+          ref: ${{ env.PR_HEAD }}
+          path: src
+          show-progress: false
+          persist-credentials: false
+
+      - name: Prepare workspace disk
+        uses: samypr100/setup-dev-drive@b9079d2711b01ed39de859c79c96484bfd80e078
+        with:
+          drive-size: 130GB
+          drive-format: NTFS
+          drive-path: D:/dev_drive.vhdx
+          workspace-copy: true
+          trusted-dev-drive: true
+
+      - name: Set short paths and confirm revisions
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
+        shell: pwsh
+        run: |
+          $engine = (Resolve-Path src).Path
+          $scripts = (Resolve-Path checks/scripts/build/tests).Path
+          $head = git -C src rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:PR_HEAD) { throw "Unexpected engine commit $head" }
+          $checks = git -C checks rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $checks -cne $env:GITHUB_SHA) { throw "Unexpected test commit $checks" }
+          $driveRoot = [IO.Path]::GetPathRoot($engine)
+          $dirs = @{
+            ENGINE = $engine
+            SCRIPTS = $scripts
+            BUILD = (Join-Path $driveRoot b)
+            PROBE = (Join-Path $driveRoot p30)
+            LY_3RDPARTY_PATH = (Join-Path $driveRoot thirdparty)
+            TEMP = (Join-Path $driveRoot tmp)
+            TMP = (Join-Path $driveRoot tmp)
+          }
+          foreach ($key in $dirs.Keys) {
+            New-Item -ItemType Directory -Force -Path $dirs[$key] | Out-Null
+            "$key=$($dirs[$key])" >> $env:GITHUB_ENV
+          }
+          Write-Output "Engine $head; verification scripts $checks"
+          git -C src config core.longpaths true
+          git -C src lfs pull
+          if ($LASTEXITCODE -ne 0) { throw "Full LFS pull failed" }
+          $lfs = @(git -C src lfs ls-files)
+          if ($LASTEXITCODE -ne 0 -or @($lfs | Where-Object { $_ -match '^[0-9a-f]+ - ' }).Count -gt 0) { throw "Unmaterialized LFS files remain" }
+
+      - name: Set upstream CMake version
+        uses: lukka/get-cmake@f176ccd3f28bda569c43aae4894f06b2435a3375
+        with:
+          cmakeVersion: 4.2.3
+
+      - name: Ensure pinned MSVC toolset is installed
+        shell: pwsh
+        run: |
+          $installerDir = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vs = & (Join-Path $installerDir vswhere.exe) -latest -products '*' -version '[17.0,18.0)' -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vs) { throw "Visual Studio 2022 was not found" }
+          $compiler = Join-Path $vs 'VC\Tools\MSVC\14.44*\bin\Hostx64\x64\cl.exe'
+          if (-not (Test-Path $compiler)) {
+            $install = Start-Process (Join-Path $installerDir setup.exe) -ArgumentList ('modify --installPath "{0}" --add Microsoft.VisualStudio.Component.VC.14.44.x86.x64 --quiet --norestart' -f $vs) -Wait -PassThru
+            if ($install.ExitCode -notin 0,3010 -or -not (Test-Path $compiler)) { throw "MSVC 14.44 installation failed ($($install.ExitCode))" }
+          }
+
+      - name: Initialize native compiler
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          toolset: "14.44"
+
+      - name: Register pinned engine
+        working-directory: ${{ env.ENGINE }}
+        shell: pwsh
+        run: |
+          & .\python\get_python.bat
+          if ($LASTEXITCODE -ne 0) { throw "O3DE Python bootstrap failed" }
+          & .\scripts\o3de.bat register --this-engine
+          if ($LASTEXITCODE -ne 0) { throw "Engine registration failed" }
+
+      - name: Compile the native AssetProcessorBatch target
+        shell: pwsh
+        timeout-minutes: 240
+        run: |
+          & cmake -S $env:ENGINE -B $env:BUILD -G "Visual Studio 17 2022" -A x64 -T "v143,version=14.44" "-DLY_PROJECTS=AutomatedTesting" "-DCMAKE_SYSTEM_VERSION=10.0"
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+          & cmake --build $env:BUILD --target AssetProcessorBatch --config profile --parallel 3
+          if ($LASTEXITCODE -ne 0) { throw "Native compilation failed" }
+          Get-FileHash (Join-Path $env:BUILD "bin/profile/AssetProcessorBatch.exe") -Algorithm SHA256
+
+      - name: Run full AutomatedTesting paired Windows trials
+        shell: pwsh
+        timeout-minutes: 105
+        run: |
+          $script = Join-Path $env:SCRIPTS 'pr20230_full_project_compare.py'
+          python -m py_compile $script
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python $script --engine $env:ENGINE --build $env:BUILD --target Windows --rounds 5 --budget-minutes 95 --output (Join-Path $env:GITHUB_WORKSPACE evidence/windows)
+          exit $LASTEXITCODE
+
+      - name: Upload Windows raw comparison evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pr20230-full-windows-${{ github.run_attempt }}
+          path: evidence/windows/
+          if-no-files-found: warn
+          retention-days: 30
+
+  android:
+    if: github.repository == 'NYGsatoshi/o3de'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 355
+    env:
+      LY_MIN_MEMORY_PER_CORE: "2097152"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Check available disk space
+        id: disk
+        run: |
+          avail=$(df -BG --output=avail "$GITHUB_WORKSPACE" | tail -1 | tr -d ' G')
+          if (( avail < 85 )); then echo 'expand=true' >> "$GITHUB_OUTPUT"; fi
+
+      - name: Expand workspace
+        if: steps.disk.outputs.expand == 'true'
+        uses: easimon/maximize-build-space@fc881a613ad2a34aca9c9624518214ebc21dfc0c
+        with:
+          root-reserve-mb: 8000
+          swap-size-mb: 512
+          remove-dotnet: true
+          remove-haskell: true
+          remove-codeql: true
+          remove-docker-images: true
+
+      - name: Checkout comparison harness
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: checks
+          sparse-checkout: scripts/build/tests
+          persist-credentials: false
+
+      - name: Checkout exact engine source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: NYGsatoshi/o3de
+          ref: ${{ env.PR_HEAD }}
+          path: src
+          show-progress: false
+          persist-credentials: false
+
+      - name: Verify revisions and harness syntax
+        run: |
+          test "$(git -C src rev-parse HEAD)" = "$PR_HEAD"
+          test "$(git -C checks rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m py_compile checks/scripts/build/tests/pr20230_full_project_compare.py
+          mkdir -p evidence/android
+          printf 'engine=%s\nverification=%s\n' "$PR_HEAD" "$GITHUB_SHA" > evidence/android/revisions.txt
+
+      - uses: lukka/get-cmake@f176ccd3f28bda569c43aae4894f06b2435a3375
+        with:
+          cmakeVersion: "4.2.3"
+          ninjaVersion: "1.13.2"
+
+      - name: Fetch complete LFS sources and host dependencies
+        working-directory: src
+        run: |
+          git lfs pull
+          git lfs ls-files > "$GITHUB_WORKSPACE/evidence/android/lfs.txt"
+          if grep -Eq '^[0-9a-f]+ - ' "$GITHUB_WORKSPACE/evidence/android/lfs.txt"; then
+            echo "::error::Unmaterialized LFS files remain"
+            exit 1
+          fi
+          pkglist=scripts/build/build_node/Platform/Linux/package-list.ubuntu-jammy.txt
+          mapfile -t packages < <(awk 'NF && $1 !~ /^#/ && $1 != "java-11-amazon-corretto-jdk" {print $1}' "$pkglist")
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          mkdir -p "$GITHUB_WORKSPACE/src/3rdParty"
+          echo "LY_3RDPARTY_PATH=$GITHUB_WORKSPACE/src/3rdParty" >> "$GITHUB_ENV"
+          ./python/get_python.sh
+          ./scripts/o3de.sh register --this-engine
+
+      - name: Build full project AssetProcessorBatch on Linux
+        working-directory: src
+        timeout-minutes: 235
+        run: |
+          cmake -S . -B build/linux -G 'Ninja Multi-Config' -DLY_PROJECTS=AutomatedTesting
+          cmake --build build/linux --target AssetProcessorBatch --config profile --parallel 3
+          sha256sum build/linux/bin/profile/AssetProcessorBatch > "$GITHUB_WORKSPACE/evidence/android/binary.sha256"
+
+      - name: Run full AutomatedTesting paired Android target trials
+        timeout-minutes: 105
+        run: |
+          python3 checks/scripts/build/tests/pr20230_full_project_compare.py \
+            --engine src --build src/build/linux --target Android --rounds 5 \
+            --budget-minutes 95 --output evidence/android
+
+      - name: Upload Android raw comparison evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pr20230-full-android-${{ github.run_attempt }}
+          path: evidence/android/
+          if-no-files-found: warn
+          retention-days: 30
