@@ -159,8 +159,8 @@ def execute(args, report, out):
     # This job operates on a dedicated checkout; refuse an accidental populated cache.
     if cache.exists() and any(cache.iterdir()):
         raise RuntimeError("Expected a fresh project cache, not an uncontrolled previous build")
-    if user.exists() and any(user.iterdir()):
-        raise RuntimeError("Expected a fresh project user directory")
+    # CMake/registration may seed user settings; record them rather than discarding them.
+    report["initial_user_files"] = len(manifest(user)) if user.is_dir() else 0
     cache.mkdir(exist_ok=True)
     user.mkdir(exist_ok=True)
     for label, timeout in (("cold", 1800), ("seed-warm", 900)):
@@ -250,6 +250,8 @@ def execute(args, report, out):
             if missing:
                 (cache / target).unlink()
             entry["ap"] = ap(label, zero)
+            if entry["ap"]["exit_code"] == 124:
+                raise TimeoutError("AP wrapper timed out; do not restore a potentially active cache")
             after = manifest(cache)
             products = {k: v for k, v in after.items() if k.split("/")[0] in platforms}
             entry["products_after"] = compare(expected_products, products)
@@ -261,6 +263,8 @@ def execute(args, report, out):
         finally:
             save()
             print(json.dumps({k: v for k, v in entry.items() if k != "ap"}), flush=True)
+        if entry.get("ap", {}).get("exit_code") == 124:
+            raise TimeoutError("Stopping further comparisons after AP timeout")
 
     # Run functional recovery first; then five rotated/reversed intact-cache rounds.
     for missing, count in ((True, 1), (False, args.rounds)):
