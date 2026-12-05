@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 """Controlled, full AutomatedTesting AP comparison. Test-only; never uploads a cache."""
 import argparse
+from collections import Counter
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -44,7 +46,7 @@ def compare(expected, actual):
     mtimes = [abs(expected[k][2] - actual[k][2]) for k in common]
     return dict(equal=not (changed or missing or extra), files=len(actual),
                 missing_count=len(missing), extra_count=len(extra), changed_count=len(changed),
-                missing=missing[:50], extra=extra[:50], changed=changed[:50],
+                missing=missing, extra=extra, changed=changed,
                 changed_mtime_count=sum(x != 0 for x in mtimes),
                 maximum_mtime_delta_ns=max(mtimes, default=0))
 
@@ -60,6 +62,12 @@ def counters(text):
                 reported_errors=count("Number of Errors Reported"),
                 reported_warnings=count("Number of Warnings Reported"),
                 processing_seconds=float(re.findall(r"Total Assets Processing Time:\s*([0-9.]+)s", text)[-1]) if re.findall(r"Total Assets Processing Time:\s*([0-9.]+)s", text) else None,
+                catalog_read={platform: int(count) for count, platform in re.findall(
+                    r"Catalog: Read (\d+) assets from database for (\S+) in", text)},
+                catalog_saved={platform: int(count) for platform, count in re.findall(
+                    r"AssetProcessor: Saved (\S+) catalog containing (\d+) assets", text)},
+                processing_jobs=sorted(Counter(re.findall(
+                    r"^AssetProcessor: Processing (.+?)\.\.\.\s*$", text, re.M)).items()),
                 batch_complete="Asset Processor Batch Processing complete" in text,
                 diagnostics=[s for s in text.splitlines()
                              if re.search(r"error|failed|warning", s, re.I)][:250])
@@ -89,11 +97,54 @@ def clear(path):
     if path.exists():
         shutil.rmtree(path)
 
+def catalog_database(cache):
+    """Canonical database records; not a decoder for the binary AssetRegistry."""
+    db = cache / "assetdb.sqlite"
+    with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+            raise RuntimeError("Asset database failed SQLite quick_check")
+        queries = {
+            "products": """SELECT j.Platform, p.ProductName, hex(s.SourceGuid), p.SubID,
+                hex(p.AssetType), hex(p.LegacyGuid), p.Flags
+                FROM Products p JOIN Jobs j ON j.JobID=p.JobPK
+                JOIN Sources s ON s.SourceID=j.SourcePK""",
+            "dependencies": """SELECT j.Platform, p.ProductName, hex(s.SourceGuid), p.SubID,
+                hex(d.DependencySourceGuid), d.DependencySubID, d.Platform, d.DependencyFlags,
+                d.UnresolvedPath, d.UnresolvedDependencyType, d.FromAssetId
+                FROM ProductDependencies d JOIN Products p ON p.ProductID=d.ProductPK
+                JOIN Jobs j ON j.JobID=p.JobPK JOIN Sources s ON s.SourceID=j.SourcePK""",
+            "legacy_subids": """SELECT j.Platform, p.ProductName, hex(s.SourceGuid), p.SubID, l.SubID
+                FROM LegacySubIDs l JOIN Products p ON p.ProductID=l.ProductPK
+                JOIN Jobs j ON j.JobID=p.JobPK JOIN Sources s ON s.SourceID=j.SourcePK""",
+        }
+        return {name: sorted(json.dumps(row, separators=(",", ":")) for row in conn.execute(query))
+                for name, query in queries.items()}
+
+def database_delta(expected, actual):
+    result = {}
+    for name in expected:
+        a, b = Counter(expected[name]), Counter(actual[name])
+        result[name] = {"equal": a == b, "removed": sorted((a-b).elements()),
+                        "added": sorted((b-a).elements()), "records": len(actual[name])}
+    return result
+
+def file_metadata(root):
+    result = {}
+    for p in [root, *root.rglob("*")]:
+        st = p.stat()
+        result[p.relative_to(root).as_posix()] = {
+            "directory": p.is_dir(), "mtime_ns": st.st_mtime_ns,
+            "ctime_ns": st.st_ctime_ns,
+            "birthtime_ns": getattr(st, "st_birthtime_ns", None),
+            "file_attributes": getattr(st, "st_file_attributes", None),
+            "mode": st.st_mode,
+        }
+    return result
+
 def tracked_product(cache, platforms):
     db = cache / "assetdb.sqlite"
     if not db.is_file():
         raise RuntimeError(f"Asset database not found: {db}")
-    from contextlib import closing
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
         names = [row[0] for row in connection.execute("SELECT ProductName FROM Products")]
     candidates = []
@@ -170,7 +221,7 @@ def execute(args, report, out):
                     dest = out / "native-logs" / label / p.relative_to(user)
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(p, dest)
-        print(json.dumps({k: v for k, v in result.items() if k != "diagnostics"}), flush=True)
+        print(json.dumps({k: v for k, v in result.items() if k not in ("diagnostics", "processing_jobs")}), flush=True)
         return result
 
     # Only the separately verified build bundle may introduce a populated cache.
@@ -207,6 +258,20 @@ def execute(args, report, out):
     dump(out / "snapshot.manifest.json", original)
     platforms = report["platforms"].split(",")
     target = tracked_product(cache, platforms)
+    catalog_paths = {platform + "/assetcatalog.xml" for platform in platforms}
+    baseline_counts = report["seed"][-1]["catalog_saved"]
+    if set(baseline_counts) != set(platforms) or not catalog_paths <= original.keys():
+        raise RuntimeError("Seed did not save every platform catalog")
+    baseline_database = catalog_database(cache)
+    dump(out / "snapshot.database.json", baseline_database)
+    report["catalog_validation"] = "Binary AssetRegistry bytes, native save counts and logical SQLite records are checked separately; binary semantic equivalence is not claimed."
+    report["snapshot_catalog_counts"] = baseline_counts
+    for rel in sorted(catalog_paths):
+        dest = out / "catalogs" / "snapshot" / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(cache / rel, dest)
+    if windows:
+        dump(out / "snapshot.metadata.json", file_metadata(snap / "Cache"))
     report.update(snapshot_files=len(original), snapshot_bytes=sum(x[0] for x in original.values()),
                   recovery_product=target, recovery_sha256=original[target][1])
     save()
@@ -247,13 +312,24 @@ def execute(args, report, out):
         if mode == "copy":
             shutil.copytree(snap / "Cache", cache)
             rc, seconds = 0, time.perf_counter() - start
-        elif mode in archives:
-            archive = archives[mode]
-            argv = ([str(tar), "-xvpf", str(archive)] if mode == "legacy" else
+        elif mode.removesuffix("-intermediate-copy") in archives:
+            archive_mode = mode.removesuffix("-intermediate-copy")
+            archive = archives[archive_mode]
+            argv = ([str(tar), "-xvpf", str(archive)] if archive_mode == "legacy" else
                     [str(seven), "x", "-ttar", "-y", f"-o{engine}", str(archive)])
             rc, seconds = run_command(argv, engine, env, out / f"{label}.extract.log", 1200)
         else:
             raise RuntimeError(f"{mode} archive creation failed")
+        if rc == 0 and mode.endswith("-intermediate-copy"):
+            # Diagnostic intervention only; never count it as a production TAR trial.
+            intermediate = cache / "Intermediate Assets"
+            source = snap / "Cache" / "Intermediate Assets"
+            if not source.is_dir():
+                raise RuntimeError("No intermediate source cache")
+            clear(intermediate)
+            shutil.copytree(source, intermediate)
+        if windows and (label.startswith("intact-1-") or label.startswith("diagnostic-")):
+            dump(out / f"{label}.metadata.json", file_metadata(cache))
         actual = manifest(cache) if cache.is_dir() else {}
         diff = compare(original, actual)
         dump(out / f"{label}.restored.manifest.json", actual)
@@ -263,13 +339,18 @@ def execute(args, report, out):
     # Android's archive path is unchanged: use two direct-copy conditions.
     modes = ["legacy", "modern", "copy"] if windows else ["copy"]
     cells = [(m, z) for m in modes for z in (True, False)]
-    expected_products = {k: v for k, v in original.items() if k.split("/")[0] in platforms}
+    def payload(man):
+        return {k: v for k, v in man.items()
+                if k.split("/")[0] in {*platforms, "Intermediate Assets"} and k not in catalog_paths}
+    expected_products = payload(original)
+    report["diagnostics"] = []
 
-    def trial(round_number, mode, zero, missing):
-        label = f"{'missing' if missing else 'intact'}-{round_number}-{mode}-{'zero' if zero else 'normal'}"
+    def trial(round_number, mode, zero, missing, diagnostic=False):
+        prefix = "diagnostic" if diagnostic else ("missing" if missing else "intact")
+        label = f"{prefix}-{round_number}-{mode}-{'zero' if zero else 'normal'}"
         entry = dict(label=label, round=round_number, restore_mode=mode, zero_analysis=zero,
                      deliberately_missing=missing)
-        report["trials"].append(entry)
+        (report["diagnostics"] if diagnostic else report["trials"]).append(entry)
         try:
             entry["restore"] = restore(mode, label)
             if entry["restore"]["exit_code"] != 0 or not entry["restore"]["equal"]:
@@ -280,8 +361,34 @@ def execute(args, report, out):
             if entry["ap"]["exit_code"] == 124:
                 raise TimeoutError("AP wrapper timed out; do not restore a potentially active cache")
             after = manifest(cache)
-            products = {k: v for k, v in after.items() if k.split("/")[0] in platforms}
+            products = payload(after)
             entry["products_after"] = compare(expected_products, products)
+            dump(out / f"{label}.after.manifest.json", after)
+            db_after = catalog_database(cache)
+            delta = database_delta(baseline_database, db_after)
+            dump(out / f"{label}.database-delta.json", delta)
+            entry["database_delta"] = {k: {"equal": v["equal"], "removed_count": len(v["removed"]),
+                                            "added_count": len(v["added"]), "records": v["records"]}
+                                       for k, v in delta.items()}
+            entry["catalogs"] = {}
+            for rel in sorted(catalog_paths):
+                dest = out / "catalogs" / label / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if rel in after:
+                    shutil.copy2(cache / rel, dest)
+                platform = rel.split("/")[0]
+                entry["catalogs"][platform] = {
+                    "present": rel in after,
+                    "before_sha256": original[rel][1],
+                    "after_sha256": after[rel][1] if rel in after else None,
+                    "read_count": entry["ap"]["catalog_read"].get(platform),
+                    "saved_count": entry["ap"]["catalog_saved"].get(platform),
+                    "seed_count": baseline_counts[platform],
+                }
+            entry["catalog_records_stable"] = (
+                all(v["equal"] for v in delta.values()) and
+                all(v["present"] and v["read_count"] == v["saved_count"] == v["seed_count"]
+                    for v in entry["catalogs"].values()))
             entry["target_after_sha256"] = after[target][1] if target in after else None
             entry["complete"] = entry["ap"]["complete"]
             # Retain diagnostics and every product mismatch, not merely the selected product.
@@ -291,7 +398,11 @@ def execute(args, report, out):
             entry["error"] = str(exc)
         finally:
             save()
-            print(json.dumps({k: v for k, v in entry.items() if k != "ap"}), flush=True)
+            brief = {k: v for k, v in entry.items() if k != "ap"}
+            if "products_after" in brief:
+                brief["products_after"] = {k: v for k, v in brief["products_after"].items()
+                                           if k not in ("missing", "extra", "changed")}
+            print(json.dumps(brief), flush=True)
         if entry.get("ap", {}).get("exit_code") == 124:
             raise TimeoutError("Stopping further comparisons after AP timeout")
 
@@ -305,6 +416,12 @@ def execute(args, report, out):
                 if time.monotonic() >= deadline:
                     raise RuntimeError("Experiment budget exhausted; partial results retained")
                 trial(i + 1, mode, zero, missing)
+
+    if windows:
+        for mode in ("legacy", "modern"):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Experiment budget exhausted before diagnostic controls")
+            trial(1, mode + "-intermediate-copy", False, False, diagnostic=True)
 
     summary = {}
     for mode, zero in cells:
@@ -342,12 +459,41 @@ def execute(args, report, out):
                 modern_minus_legacy_seconds=pairs, median=statistics.median(pairs) if pairs else None)
     candidate = "modern" if windows else "copy"
     candidate_trials = [x for x in report["trials"] if x["restore_mode"] == candidate and not x["zero_analysis"]]
-    report["candidate_integrity"] = all(x.get("complete") and x.get("product_integrity") and x["target_after_sha256"] == original[target][1]
+    report["candidate_integrity"] = all(x.get("complete") and x.get("product_integrity") and x.get("catalog_records_stable") and x["target_after_sha256"] == original[target][1]
                                        for x in candidate_trials) and len(candidate_trials) == args.rounds + 1
     report["all_comparisons_complete"] = (len(report["trials"]) == len(cells) * (args.rounds + 1)
                                           and all(x.get("complete") for x in report["trials"]))
+    report["diagnostic_controls_complete"] = all(x.get("complete") for x in report["diagnostics"])
+    if windows:
+        report["archive_pair_details"] = []
+        for i in range(1, args.rounds + 1):
+            pair = {x["restore_mode"]: x for x in report["trials"]
+                    if x["round"] == i and not x["zero_analysis"] and not x["deliberately_missing"]
+                    and x.get("complete")}
+            if not {"legacy", "modern"} <= pair.keys():
+                continue
+            old, new = pair["legacy"], pair["modern"]
+            a, b = dict(old["ap"]["processing_jobs"]), dict(new["ap"]["processing_jobs"])
+            changed_old = set(old["products_after"]["changed"])
+            changed_new = set(new["products_after"]["changed"])
+            report["archive_pair_details"].append({
+                "round": i, "job_count_delta": new["ap"]["processed_assets"] - old["ap"]["processed_assets"],
+                "error_count_delta": new["ap"]["reported_errors"] - old["ap"]["reported_errors"],
+                "old_only_jobs": sorted((Counter(a)-Counter(b)).elements()),
+                "new_only_jobs": sorted((Counter(b)-Counter(a)).elements()),
+                "old_only_changed_products": sorted(changed_old - changed_new),
+                "new_only_changed_products": sorted(changed_new - changed_old),
+                "catalog_counts_equal": old["ap"]["catalog_saved"] == new["ap"]["catalog_saved"],
+            })
     # A completed experiment is not an automatic performance acceptance decision.
-    report["status"] = "COMPLETE" if report["candidate_integrity"] and report["all_comparisons_complete"] else "INCOMPLETE_OR_FAILED"
+    if not report["all_comparisons_complete"] or not report["diagnostic_controls_complete"]:
+        report["status"] = "INCOMPLETE"
+    elif not report["candidate_integrity"]:
+        report["status"] = "FINDINGS_REQUIRE_REVIEW"
+    else:
+        report["status"] = "COMPLETE"
+    print(json.dumps({"status": report["status"], "summary": report["summary"],
+                      "paired_effects": report["paired_effects"]}), flush=True)
     save()
     return 0 if report["status"] == "COMPLETE" else 1
 

@@ -19,8 +19,50 @@ env:
   PR_HEAD: ce0ac419d7af988d926a4166b39cace2050390fb
   LY_PACKAGE_SERVER_URLS: https://prod.packages.o3debinaries.org;https://dev.packages.o3debinaries.org
 jobs:
-  windows-build:
+  prepare-runtime:
     if: github.repository == 'NYGsatoshi/o3de'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      reuse_windows: ${{ steps.runtime.outputs.reuse_windows }}
+      reuse_android: ${{ steps.runtime.outputs.reuse_android }}
+    steps:
+      - name: Check pinned successful native runtime artifacts
+        id: runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess
+          repo = os.environ["GITHUB_REPOSITORY"]
+          run = 47486907023
+          expected = {
+              "windows": (15919092360, "pr20230-windows-runtime", "sha256:b31b3fd7c337c2bacfb6f842b74b9667e6b331ea3ba5b8d52c2ccb9cb63dd74d"),
+              "android": (15919315558, "pr20230-android-runtime", "sha256:4339e8396a6bb15f86fd2d2520c2aed0b0509d3731087c905ba6bde5f852fc1e"),
+          }
+          result = {}
+          for name, (artifact_id, artifact_name, digest) in expected.items():
+              try:
+                  artifact = json.loads(subprocess.check_output(
+                      ["gh", "api", f"repos/{repo}/actions/artifacts/{artifact_id}"], text=True, timeout=60))
+                  valid = (artifact.get("id") == artifact_id and artifact.get("name") == artifact_name
+                           and artifact.get("expired") is False and artifact.get("digest") == digest
+                           and artifact.get("workflow_run", {}).get("id") == run
+                           and artifact.get("workflow_run", {}).get("head_sha") == "b1371ae19b23c619a54ef751b663b07d603fbb8b")
+              except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                  print(f"{name}: prior artifact unavailable ({type(exc).__name__}); rebuilding")
+                  valid = False
+              result[name] = valid
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              for name, valid in result.items():
+                  print(f"reuse_{name}={str(valid).lower()}", file=out)
+          print(result)
+          PY
+
+  windows-build:
+    needs: prepare-runtime
+    if: ${{ github.repository == 'NYGsatoshi/o3de' && needs.prepare-runtime.outputs.reuse_windows != 'true' }}
     runs-on: windows-2022
     timeout-minutes: 355
     steps:
@@ -193,7 +235,8 @@ jobs:
           retention-days: 30
 
   windows-compare:
-    needs: windows-build
+    needs: [prepare-runtime, windows-build]
+    if: ${{ !cancelled() && needs.prepare-runtime.result == 'success' && (needs.windows-build.result == 'success' || (needs.windows-build.result == 'skipped' && needs.prepare-runtime.outputs.reuse_windows == 'true')) }}
     runs-on: windows-2022
     timeout-minutes: 355
     steps:
@@ -296,13 +339,18 @@ jobs:
         run: |
           & cmake -S $env:ENGINE -B $env:BUILD -G "Visual Studio 17 2022" -A x64 -T "v143,version=14.44" "-DLY_PROJECTS=AutomatedTesting" "-DCMAKE_SYSTEM_VERSION=10.0"
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
-      - name: Download Windows runtime from build job
+      - name: Download Windows runtime from verified build
         uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
         with:
           name: pr20230-windows-runtime
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.prepare-runtime.outputs.reuse_windows == 'true' && 47486907023 || github.run_id }}
           path: ${{ env.BUNDLE }}
       - name: Verify and restore Windows runtime
         shell: pwsh
+        env:
+          PR20230_PIN_RUNTIME_SHA256: ${{ needs.prepare-runtime.outputs.reuse_windows == 'true' && 'd4d223e82eb48f486cacc3fa856750bbde202594117c842ced9d33bf825639dd' || '' }}
+          PR20230_PIN_BINARY_SHA256: ${{ needs.prepare-runtime.outputs.reuse_windows == 'true' && 'efcac15fb2078ae1ee374b1ef3742fb3a7676ece44a8bcaf8addb7d76a1ac595' || '' }}
         run: |
           python (Join-Path $env:SCRIPTS 'pr20230_runtime_bundle.py') unpack --engine $env:ENGINE --target Windows --evidence $env:EVIDENCE --bundle $env:BUNDLE
           exit $LASTEXITCODE
@@ -322,7 +370,8 @@ jobs:
           retention-days: 30
 
   android-build:
-    if: github.repository == 'NYGsatoshi/o3de'
+    needs: prepare-runtime
+    if: ${{ github.repository == 'NYGsatoshi/o3de' && needs.prepare-runtime.outputs.reuse_android != 'true' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 355
     env:
@@ -451,7 +500,8 @@ jobs:
           retention-days: 30
 
   android-compare:
-    needs: android-build
+    needs: [prepare-runtime, android-build]
+    if: ${{ !cancelled() && needs.prepare-runtime.result == 'success' && (needs.android-build.result == 'success' || (needs.android-build.result == 'skipped' && needs.prepare-runtime.outputs.reuse_android == 'true')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 355
     env:
@@ -527,12 +577,17 @@ jobs:
         timeout-minutes: 25
         run: |
           cmake -S . -B build/linux -G 'Ninja Multi-Config' -DLY_PROJECTS=AutomatedTesting
-      - name: Download Android runtime from build job
+      - name: Download Android runtime from verified build
         uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
         with:
           name: pr20230-android-runtime
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.prepare-runtime.outputs.reuse_android == 'true' && 47486907023 || github.run_id }}
           path: pr20230-bundle/
       - name: Verify and restore Android runtime
+        env:
+          PR20230_PIN_RUNTIME_SHA256: ${{ needs.prepare-runtime.outputs.reuse_android == 'true' && '8e41b50bd8a8ea2e1b7967c1e3518de2b8b8e8d18a3963679108569ff9f8cf36' || '' }}
+          PR20230_PIN_BINARY_SHA256: ${{ needs.prepare-runtime.outputs.reuse_android == 'true' && '9b49b26bfd28fd0be6b735e692abedcd584c218315560b2d16d6daa5c0cab70d' || '' }}
         run: |
           python3 "$SCRIPTS/pr20230_runtime_bundle.py" unpack --engine "$ENGINE" --target Android --evidence "$EVIDENCE" --bundle "$BUNDLE"
       - name: Execute full Android AP counterfactuals

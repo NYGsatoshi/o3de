@@ -138,6 +138,11 @@ def pack(root, target, evidence, bundle):
 
 def unpack(root, target, bundle, evidence):
     meta = json.loads((bundle / "metadata.json").read_text(encoding="utf-8"))
+    for key, env_key in (("runtime_sha256", "PR20230_PIN_RUNTIME_SHA256"),
+                         ("binary_sha256", "PR20230_PIN_BINARY_SHA256")):
+        expected = os.environ.get(env_key)
+        if expected and meta.get(key) != expected:
+            raise RuntimeError(f"Prior runtime provenance mismatch: {key}")
     if meta["head"] != HEAD or meta["target"] != target or meta["source_path"] != str(root):
         raise RuntimeError("Runtime bundle path/revision mismatch")
     name = "runtime.7z" if target == "Windows" else "runtime.tar"
