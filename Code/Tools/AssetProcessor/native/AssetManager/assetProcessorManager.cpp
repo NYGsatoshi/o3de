@@ -3515,8 +3515,9 @@ namespace AssetProcessor
         if (m_allowModtimeSkippingFeature && m_verifyCachedProducts)
         {
             AssetProcessor::StatsCapture::BeginCaptureStat("VerifyCachedProducts");
+            bool sourceMappingValid = true;
             productCheckSucceeded = m_stateData->QueryCombined(
-                [this, &sourcesWithMissingProducts](AzToolsFramework::AssetDatabase::CombinedDatabaseEntry& entry)
+                [this, &sourcesWithMissingProducts, &sourceMappingValid](AzToolsFramework::AssetDatabase::CombinedDatabaseEntry& entry)
                 {
                     // Do not reprocess cached products for a disabled target.
                     if (!m_platformConfig->GetPlatformByIdentifier(entry.m_platform.c_str()))
@@ -3532,7 +3533,8 @@ namespace AssetProcessor
                             entry.m_scanFolderID, entry.m_scanFolder.c_str(), entry.m_sourceName.c_str());
                         if (!source)
                         {
-                            return false;
+                            sourceMappingValid = false;
+                            return true;
                         }
 
                         sourcesWithMissingProducts.insert(QString::fromUtf8(source.AbsolutePath().c_str()));
@@ -3541,6 +3543,7 @@ namespace AssetProcessor
                     return true;
                 },
                 AZ::Uuid::CreateNull(), nullptr, nullptr, AzToolsFramework::AssetSystem::JobStatus::Completed);
+            productCheckSucceeded = productCheckSucceeded && sourceMappingValid;
             AssetProcessor::StatsCapture::EndCaptureStat("VerifyCachedProducts");
 
             if (!productCheckSucceeded)
