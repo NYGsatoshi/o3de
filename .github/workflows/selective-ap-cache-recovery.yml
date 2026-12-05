@@ -1,0 +1,102 @@
+# Copyright (c) Contributors to the Open 3D Engine Project.
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+name: Selective AP cache recovery unit tests
+on:
+  push:
+    branches: [test/asset-processor-selective-cache-recovery-20261205]
+    paths:
+      - .github/workflows/selective-ap-cache-recovery.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CANDIDATE: 474ae4c07abb09595dea1c91b6b6014a405241c4
+  LY_PACKAGE_SERVER_URLS: "https://prod.packages.o3debinaries.org;https://dev.packages.o3debinaries.org"
+  LY_MIN_MEMORY_PER_CORE: "2097152"
+  QT_QPA_PLATFORM: offscreen
+jobs:
+  linux-unit:
+    if: github.repository == 'NYGsatoshi/o3de'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 355
+    steps:
+      - name: Check disk
+        id: disk
+        run: |
+          avail=$(df -BG --output=avail "$GITHUB_WORKSPACE" | tail -1 | tr -d ' G')
+          if (( avail < 85 )); then echo 'expand=true' >> "$GITHUB_OUTPUT"; fi
+      - name: Expand workspace
+        if: steps.disk.outputs.expand == 'true'
+        uses: easimon/maximize-build-space@fc881a613ad2a34aca9c9624518214ebc21dfc0c
+        with:
+          root-reserve-mb: 8000
+          swap-size-mb: 512
+          remove-dotnet: true
+          remove-haskell: true
+          remove-codeql: true
+          remove-docker-images: true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact candidate
+        run: |
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          git diff --exit-code "$CANDIDATE" HEAD -- . ':!.github/workflows/selective-ap-cache-recovery.yml'
+          mkdir -p evidence
+          git rev-parse HEAD "$CANDIDATE" > evidence/revisions.txt
+      - uses: lukka/get-cmake@f176ccd3f28bda569c43aae4894f06b2435a3375
+        with:
+          cmakeVersion: "4.2.3"
+          ninjaVersion: "1.13.2"
+      - name: Install host dependencies
+        run: |
+          git lfs pull --include='*.ico,*.bmp'
+          pkglist=scripts/build/build_node/Platform/Linux/package-list.ubuntu-jammy.txt
+          mapfile -t packages < <(awk 'NF && $1 !~ /^#/ && $1 != "java-11-amazon-corretto-jdk" {print $1}' "$pkglist")
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${packages[@]}" libevdev2 ccache
+          mkdir -p "$GITHUB_WORKSPACE/3rdParty"
+          echo "LY_3RDPARTY_PATH=$GITHUB_WORKSPACE/3rdParty" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=10G" >> "$GITHUB_ENV"
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+          ./python/get_python.sh
+          ./scripts/o3de.sh register --this-engine
+      - name: Compile AP and native unit tests
+        timeout-minutes: 305
+        run: |
+          cmake -S . -B build/linux -G 'Ninja Multi-Config' -DLY_PROJECTS=AutomatedTesting
+          cmake --build build/linux --target AssetProcessorBatch AssetProcessor.Tests AzTestRunner --config profile --parallel 3
+          sha256sum build/linux/bin/profile/AssetProcessorBatch > evidence/binary.sha256
+      - name: Discover native AssetProcessor main tests
+        run: |
+          ctest --test-dir build/linux -C profile --show-only=json-v1 > evidence/ctest-discovery.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          data = json.loads(Path("evidence/ctest-discovery.json").read_text())
+          names = [t["name"] for t in data["tests"] if "AssetProcessor.Tests" in t["name"] and not any(x in t["name"].lower() for x in ("periodic","sandbox"))]
+          if not names:
+              raise SystemExit("No native AssetProcessor main test registered")
+          print(names)
+          Path("evidence/native-test-names.txt").write_text("\n".join(names) + "\n")
+          PY
+      - name: Run registered native AP main tests and require new cases to execute
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          pattern=$(python3 -c 'import re; print("^(" + "|".join(re.escape(s) for s in open("evidence/native-test-names.txt").read().splitlines()) + ")$")')
+          ctest --test-dir build/linux -C profile -R "$pattern" --no-tests=error -V 2>&1 | tee evidence/ctest.log
+          for case in VerifyCachedProducts_IntactCache_SkipsAnalysis VerifyCachedProducts_MissingProduct_ProcessesOnlyAffectedSource VerifyCachedProducts_Disabled_PreservesExistingFastScan; do
+            grep -E "\[ +OK +\].*ModtimeScanningTest\.$case" evidence/ctest.log
+          done
+      - name: Upload native test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: selective-ap-native-evidence-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 30
