@@ -250,6 +250,63 @@ namespace UnitTests
         ExpectNoWork();
     }
 
+    TEST_F(ModtimeScanningTest, VerifyCachedProducts_IntactCache_SkipsAnalysis)
+    {
+        AssetUtilities::SetUseFileHashOverride(true, true);
+        m_assetProcessorManager->SetVerifyCachedProducts(true);
+
+        SimulateAssetScanner(BuildFileSet());
+
+        ExpectNoWork();
+    }
+
+    TEST_F(ModtimeScanningTest, VerifyCachedProducts_MissingProduct_OnlyAffectedJobRuns)
+    {
+        AssetUtilities::SetUseFileHashOverride(true, true);
+        m_assetProcessorManager->SetVerifyCachedProducts(true);
+
+        const auto& affectedSource = m_data->m_sourcePaths[0];
+        const auto& unaffectedSource = m_data->m_sourcePaths[1];
+        const auto missing = m_data->m_productPaths.find(affectedSource.AbsolutePath().Native());
+        const auto intact = m_data->m_productPaths.find(unaffectedSource.AbsolutePath().Native());
+        ASSERT_NE(missing, m_data->m_productPaths.end());
+        ASSERT_NE(intact, m_data->m_productPaths.end());
+        const QString missingPath = missing->second;
+        const QString intactPath = intact->second;
+        ASSERT_TRUE(QFile::remove(missingPath));
+        ASSERT_TRUE(QFile::exists(intactPath));
+
+        SimulateAssetScanner(BuildFileSet());
+
+        ExpectWork(1, 1);
+        ASSERT_EQ(m_data->m_processResults.size(), 1);
+        EXPECT_EQ(m_data->m_processResults[0].m_jobEntry.m_sourceAssetReference, affectedSource);
+        ProcessAssetJobs();
+        EXPECT_TRUE(QFile::exists(missingPath));
+        EXPECT_TRUE(QFile::exists(intactPath));
+
+        m_data->m_processResults.clear();
+        m_data->m_mockBuilderInfoHandler.m_createJobsCount = 0;
+        SimulateAssetScanner(BuildFileSet());
+        ExpectNoWork();
+    }
+
+    TEST_F(ModtimeScanningTest, VerifyCachedProducts_Disabled_PreservesLegacySkipping)
+    {
+        AssetUtilities::SetUseFileHashOverride(true, true);
+        m_assetProcessorManager->SetVerifyCachedProducts(false);
+
+        const auto missing = m_data->m_productPaths.find(m_data->m_sourcePaths[0].AbsolutePath().Native());
+        ASSERT_NE(missing, m_data->m_productPaths.end());
+        const QString missingPath = missing->second;
+        ASSERT_TRUE(QFile::remove(missingPath));
+
+        SimulateAssetScanner(BuildFileSet());
+
+        ExpectNoWork();
+        EXPECT_FALSE(QFile::exists(missingPath));
+    }
+
     TEST_F(ModtimeScanningTest, ModtimeSkipping_EnablePlatform_ShouldProcessFilesForPlatform)
     {
         using namespace AzToolsFramework::AssetSystem;

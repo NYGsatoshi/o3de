@@ -3478,6 +3478,63 @@ namespace AssetProcessor
     // this means a file is definitely coming from the file scanner, and not the file monitor.
     // the file scanner does not scan the cache.
     // the scanner should be omitting directory changes.
+    bool AssetProcessorManager::CollectSourcesWithMissingProducts(QSet<QString>& sources)
+    {
+        using namespace AzToolsFramework::AssetDatabase;
+
+        // One joined query for completed jobs. Do not query products for every scanned source.
+        // ProductAssetWrapper also checks IntermediateAsset outputs in their actual location.
+        AZ::u64 checkedProducts = 0;
+        AZ::u64 missingProducts = 0;
+        const bool succeeded = m_stateData->QueryCombined(
+            [this, &sources, &checkedProducts, &missingProducts](CombinedDatabaseEntry& entry)
+            {
+                const auto* scanFolder = m_platformConfig->GetScanFolderById(entry.m_scanFolderID);
+                if (!scanFolder)
+                {
+                    return true;
+                }
+
+                if (entry.m_platform != AssetBuilderSDK::CommonPlatformName &&
+                    !m_platformConfig->GetPlatformByIdentifier(entry.m_platform.c_str()))
+                {
+                    return true;
+                }
+
+                // Resolve the source against the active scan-folder configuration. Retired
+                // sources and missing inputs remain the responsibility of CheckMissingFiles.
+                const SourceAssetReference sourceAsset(entry.m_scanFolderID, entry.m_scanFolder.c_str(), entry.m_sourceName.c_str());
+                if (!sourceAsset)
+                {
+                    return true;
+                }
+
+                const QString sourcePath = QString::fromUtf8(sourceAsset.AbsolutePath().c_str());
+                if (!m_sourceFilesInDatabase.contains(sourcePath))
+                {
+                    return true;
+                }
+
+                const auto productPath = AssetUtilities::ProductPath::FromDatabasePath(entry.m_productName);
+                const ProductAssetWrapper product(entry, productPath);
+                ++checkedProducts;
+                if (!product.ExistOnDisk(false))
+                {
+                    ++missingProducts;
+                    sources.insert(sourcePath);
+                }
+                return true;
+            },
+            AZ::Uuid::CreateNull(), nullptr, nullptr, AzToolsFramework::AssetSystem::JobStatus::Completed);
+
+        AZ_TracePrintf(AssetProcessor::ConsoleChannel,
+            "Cached product verification: %llu records checked, %llu missing records, %d affected sources\n",
+            static_cast<unsigned long long>(checkedProducts), static_cast<unsigned long long>(missingProducts),
+            static_cast<int>(sources.size()));
+
+        return succeeded;
+    }
+
     void AssetProcessorManager::AssessFilesFromScanner(QSet<AssetFileInfo> filePaths)
     {
         if (m_initialScanSkippingFeature)
@@ -3499,6 +3556,17 @@ namespace AssetProcessor
             return;
         }
 
+        QSet<QString> sourcesWithMissingProducts;
+        bool cachedProductVerificationSucceeded = true;
+        if (m_allowModtimeSkippingFeature && m_verifyCachedProducts)
+        {
+            AssetProcessor::StatsCapture::BeginCaptureStat("VerifyCachedProducts");
+            cachedProductVerificationSucceeded = CollectSourcesWithMissingProducts(sourcesWithMissingProducts);
+            AssetProcessor::StatsCapture::EndCaptureStat("VerifyCachedProducts");
+            AZ_Error(AssetProcessor::ConsoleChannel, cachedProductVerificationSucceeded,
+                "Cached product verification failed; unchanged source analysis will not be skipped for this scan.");
+        }
+
         AZ_TracePrintf(AssetProcessor::ConsoleChannel, "Received %i files from the scanner.  Assessing...\n", static_cast<int>(filePaths.size()));
 
         [[maybe_unused]] int processedFileCount = 0;
@@ -3509,7 +3577,8 @@ namespace AssetProcessor
 
         for (const AssetFileInfo& fileInfo : filePaths)
         {
-            if (m_allowModtimeSkippingFeature)
+            if (m_allowModtimeSkippingFeature && cachedProductVerificationSucceeded &&
+                !sourcesWithMissingProducts.contains(fileInfo.m_filePath))
             {
                 AZ::u64 fileHash = 0;
                 if (CanSkipProcessingFile(fileInfo, fileHash))
@@ -5534,6 +5603,11 @@ namespace AssetProcessor
     bool AssetProcessorManager::GetModtimeSkippingFeatureEnabled() const
     {
         return m_allowModtimeSkippingFeature;
+    }
+
+    void AssetProcessorManager::SetVerifyCachedProducts(bool enable)
+    {
+        m_verifyCachedProducts = enable;
     }
 
     void AssetProcessorManager::SetInitialScanSkippingFeature(bool enable)
