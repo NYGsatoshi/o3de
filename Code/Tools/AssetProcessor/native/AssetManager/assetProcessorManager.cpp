@@ -3507,12 +3507,60 @@ namespace AssetProcessor
         m_totalScannerFilesToAssess = static_cast<int>(filePaths.size());
         m_scannerFilesAssessed = 0;
 
+        // A source's fingerprint can be unchanged even when a restored cache is incomplete.
+        // Query the completed products once per scan instead of querying SQLite for every
+        // source. Only existence is checked here; AnalyzeJob still owns job selection.
+        QSet<QString> sourcesWithMissingProducts;
+        bool productCheckSucceeded = true;
+        if (m_allowModtimeSkippingFeature && m_verifyCachedProducts)
+        {
+            AssetProcessor::StatsCapture::BeginCaptureStat("VerifyCachedProducts");
+            productCheckSucceeded = m_stateData->QueryCombined(
+                [this, &sourcesWithMissingProducts](AzToolsFramework::AssetDatabase::CombinedDatabaseEntry& entry)
+                {
+                    // Do not reprocess cached products for a disabled target.
+                    if (!m_platformConfig->GetPlatformByIdentifier(entry.m_platform.c_str()))
+                    {
+                        return true;
+                    }
+
+                    auto path = AssetUtilities::ProductPath::FromDatabasePath(entry.m_productName);
+                    ProductAssetWrapper product{ entry, path };
+                    if (!product.ExistOnDisk(false))
+                    {
+                        SourceAssetReference source(
+                            entry.m_scanFolderID, entry.m_scanFolder.c_str(), entry.m_sourceName.c_str());
+                        if (!source)
+                        {
+                            return false;
+                        }
+
+                        sourcesWithMissingProducts.insert(QString::fromUtf8(source.AbsolutePath().c_str()));
+                    }
+
+                    return true;
+                },
+                AZ::Uuid::CreateNull(), nullptr, nullptr, AzToolsFramework::AssetSystem::JobStatus::Completed);
+            AssetProcessor::StatsCapture::EndCaptureStat("VerifyCachedProducts");
+
+            if (!productCheckSucceeded)
+            {
+                // Never treat a failed check as proof that the cache is complete.
+                AZ_Warning(AssetProcessor::ConsoleChannel, false,
+                    "Cached product verification failed; assessing all scanned sources.");
+            }
+            AZ_TracePrintf(AssetProcessor::ConsoleChannel,
+                "Cached product verification found %d sources with missing products.\n",
+                static_cast<int>(sourcesWithMissingProducts.size()));
+        }
+
         for (const AssetFileInfo& fileInfo : filePaths)
         {
             if (m_allowModtimeSkippingFeature)
             {
                 AZ::u64 fileHash = 0;
-                if (CanSkipProcessingFile(fileInfo, fileHash))
+                if (productCheckSucceeded && !sourcesWithMissingProducts.contains(fileInfo.m_filePath)
+                    && CanSkipProcessingFile(fileInfo, fileHash))
                 {
                     AddKnownFoldersRecursivelyForFile(fileInfo.m_filePath, fileInfo.m_scanFolder->ScanPath());
 
@@ -5529,6 +5577,11 @@ namespace AssetProcessor
     void AssetProcessorManager::SetEnableModtimeSkippingFeature(bool enable)
     {
         m_allowModtimeSkippingFeature = enable;
+    }
+
+    void AssetProcessorManager::SetVerifyCachedProducts(bool enable)
+    {
+        m_verifyCachedProducts = enable;
     }
 
     bool AssetProcessorManager::GetModtimeSkippingFeatureEnabled() const

@@ -250,6 +250,55 @@ namespace UnitTests
         ExpectNoWork();
     }
 
+    TEST_F(ModtimeScanningTest, VerifyCachedProducts_IntactCache_SkipsAnalysis)
+    {
+        AssetUtilities::SetUseFileHashOverride(true, true);
+        m_assetProcessorManager->SetVerifyCachedProducts(true);
+
+        SimulateAssetScanner(BuildFileSet());
+
+        ExpectNoWork();
+    }
+
+    TEST_F(ModtimeScanningTest, VerifyCachedProducts_MissingProduct_ProcessesOnlyAffectedSource)
+    {
+        AssetUtilities::SetUseFileHashOverride(true, true);
+        m_assetProcessorManager->SetVerifyCachedProducts(true);
+
+        // The first source depends on the second; removing its product should
+        // not cause the unchanged dependency to be rebuilt.
+        const auto& source = m_data->m_sourcePaths[0];
+        auto product = m_data->m_productPaths.find(source.AbsolutePath().c_str());
+        ASSERT_NE(product, m_data->m_productPaths.end());
+        const QString missingProduct = product->second;
+        ASSERT_TRUE(QFile::remove(missingProduct));
+
+        SimulateAssetScanner(BuildFileSet());
+
+        ExpectWork(1, 1);
+        ASSERT_EQ(m_data->m_processResults.size(), 1);
+        EXPECT_EQ(m_data->m_processResults[0].m_jobEntry.GetAbsoluteSourcePath(),
+            QString::fromUtf8(source.AbsolutePath().c_str()));
+
+        ProcessAssetJobs();
+        EXPECT_TRUE(QFileInfo::exists(missingProduct));
+    }
+
+    TEST_F(ModtimeScanningTest, VerifyCachedProducts_Disabled_PreservesExistingFastScan)
+    {
+        AssetUtilities::SetUseFileHashOverride(true, true);
+        const auto& source = m_data->m_sourcePaths[0];
+        auto product = m_data->m_productPaths.find(source.AbsolutePath().c_str());
+        ASSERT_NE(product, m_data->m_productPaths.end());
+        const QString missingProduct = product->second;
+        ASSERT_TRUE(QFile::remove(missingProduct));
+
+        SimulateAssetScanner(BuildFileSet());
+
+        ExpectNoWork();
+        EXPECT_FALSE(QFileInfo::exists(missingProduct));
+    }
+
     TEST_F(ModtimeScanningTest, ModtimeSkipping_EnablePlatform_ShouldProcessFilesForPlatform)
     {
         using namespace AzToolsFramework::AssetSystem;

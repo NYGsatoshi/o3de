@@ -168,6 +168,7 @@ void ApplicationManagerBase::InitAssetProcessorManager(AZStd::vector<Application
 
     const APCommandLineSwitch Command_waitOnLaunch(commandLineInfo, "waitOnLaunch", "Briefly pauses Asset Processor during initializiation. Useful if you want to attach a debugger.");
     const APCommandLineSwitch Command_zeroAnalysisMode(commandLineInfo, AssetUtilities::ZeroAnalysisModeOptionName, "Enables using file modification time when examining source assets for processing.");
+    const APCommandLineSwitch Command_verifyCachedProducts(commandLineInfo, "verifyCachedProducts", "With zeroAnalysisMode, verify cached product existence before skipping unchanged sources.");
     const APCommandLineSwitch Command_enableQueryLogging(commandLineInfo, "enableQueryLogging", "Enables logging database queries.");
     const APCommandLineSwitch Command_dependencyScanPattern(commandLineInfo, "dependencyScanPattern", "Scans assets that match the given pattern for missing product dependencies.");
     const APCommandLineSwitch Command_dsp(commandLineInfo, "dsp", Command_dependencyScanPattern.m_helpText);
@@ -190,6 +191,7 @@ void ApplicationManagerBase::InitAssetProcessorManager(AZStd::vector<Application
     if (commandLine->HasSwitch(Command_zeroAnalysisMode.m_switch))
     {
         m_assetProcessorManager->SetEnableModtimeSkippingFeature(true);
+        m_assetProcessorManager->SetVerifyCachedProducts(commandLine->HasSwitch(Command_verifyCachedProducts.m_switch));
     }
 
     if (commandLine->HasSwitch(Command_enableQueryLogging.m_switch))
