@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import shutil
 import sqlite3
 import statistics
@@ -57,6 +58,8 @@ def counters(text):
     return dict(processed_assets=count("Number of Assets Successfully Processed"),
                 failed_assets=count("Number of Assets Failed to Process"),
                 reported_errors=count("Number of Errors Reported"),
+                reported_warnings=count("Number of Warnings Reported"),
+                processing_seconds=float(re.findall(r"Total Assets Processing Time:\s*([0-9.]+)s", text)[-1]) if re.findall(r"Total Assets Processing Time:\s*([0-9.]+)s", text) else None,
                 batch_complete="Asset Processor Batch Processing complete" in text,
                 diagnostics=[s for s in text.splitlines()
                              if re.search(r"error|failed|warning", s, re.I)][:250])
@@ -64,10 +67,21 @@ def counters(text):
 def run_command(argv, cwd, env, log, timeout):
     start = time.perf_counter()
     with log.open("wb") as stream:
+        process = subprocess.Popen(argv, cwd=cwd, env=env, stdout=stream, stderr=subprocess.STDOUT,
+                                   start_new_session=(os.name != "nt"),
+                                   creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)
         try:
-            rc = subprocess.run(argv, cwd=cwd, env=env, stdout=stream, stderr=subprocess.STDOUT,
-                                timeout=timeout, check=False).returncode
+            rc = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                               stdout=stream, stderr=subprocess.STDOUT, check=False, timeout=60)
+            else:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            process.wait(timeout=60)
             rc = 124
     return rc, time.perf_counter() - start
 
@@ -79,7 +93,8 @@ def tracked_product(cache, platforms):
     db = cache / "assetdb.sqlite"
     if not db.is_file():
         raise RuntimeError(f"Asset database not found: {db}")
-    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as connection:
+    from contextlib import closing
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
         names = [row[0] for row in connection.execute("SELECT ProductName FROM Products")]
     candidates = []
     for name in names:
@@ -128,7 +143,6 @@ def execute(args, report, out):
                   zero_options="--zeroAnalysisMode " + normal, rounds=args.rounds,
                   scope="Full AutomatedTesting asset cache; same binary, runner and paths. Windows TAR comparison covers the AP cache root only.")
     dump(out / "report.json", report)
-    deadline = time.monotonic() + args.budget_minutes * 60
     work = Path(tempfile.mkdtemp(prefix="p30-", dir=engine.parent))
     snap = work / "snapshot"
     snap.mkdir()
@@ -137,38 +151,51 @@ def execute(args, report, out):
     def save():
         dump(out / "report.json", report)
 
-    def ap(label, zero=False, timeout=600):
+    def ap(label, zero=False, timeout=1200):
         env["ASSET_PROCESSOR_OPTIONS"] = report["zero_options"] if zero else normal
         log = out / f"{label}.stdout.log"
         rc, elapsed = run_command(command, engine, env, log, timeout)
         result = dict(label=label, zero_analysis=zero, exit_code=rc, wall_seconds=elapsed,
                       **counters(log.read_text(encoding="utf-8", errors="replace")))
+        if rc == 124:
+            print("AP timeout; final stdout lines:", flush=True)
+            print("\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-30:]), flush=True)
         result["complete"] = (rc == 0 and result["batch_complete"] and
                               result["failed_assets"] == 0 and
                               result["processed_assets"] is not None and result["reported_errors"] is not None)
         # Preserve native logs separately from the restored state.
-        if user.exists():
+        if user.exists() and rc != 124:
             for p in user.rglob("*.log"):
-                if p.is_file() and "assetprocessor" in p.name.lower():
+                if p.is_file() and ("assetprocessor" in p.as_posix().lower() or "joblog" in p.as_posix().lower()):
                     dest = out / "native-logs" / label / p.relative_to(user)
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(p, dest)
         print(json.dumps({k: v for k, v in result.items() if k != "diagnostics"}), flush=True)
         return result
 
-    # This job operates on a dedicated checkout; refuse an accidental populated cache.
-    if cache.exists() and any(cache.iterdir()):
-        raise RuntimeError("Expected a fresh project cache, not an uncontrolled previous build")
+    # Only the separately verified build bundle may introduce a populated cache.
+    seed_meta = json.loads(args.bundle_metadata.read_text(encoding="utf-8"))
+    if seed_meta["head"] != head or seed_meta["binary_sha256"] != report["binary_sha256"] or seed_meta["target"] != args.target:
+        raise RuntimeError("Runtime bundle provenance mismatch")
+    populated = cache.is_dir() and any(cache.iterdir())
+    if populated != bool(seed_meta["seed_cache_present"]):
+        raise RuntimeError("Unexpected initial cache state")
+    if populated and seed_meta["seed"].get("status") != "RESTORED":
+        raise RuntimeError("Unverified nonempty seed cache")
+    report["seed_source"] = seed_meta["seed"]
+    report["initial_cache_present"] = populated
     # CMake/registration may seed user settings; record them rather than discarding them.
     report["initial_user_files"] = len(manifest(user)) if user.is_dir() else 0
     cache.mkdir(exist_ok=True)
     user.mkdir(exist_ok=True)
-    for label, timeout in (("cold", 1800), ("seed-warm", 900)):
+    seed_label = "normalize-restored-ar-cache" if populated else "cold"
+    for label, timeout in ((seed_label, args.seed_timeout_seconds), ("seed-warm", 1800)):
         result = ap(label, timeout=timeout)
         report["seed"].append(result)
         save()
         if not result["complete"]:
             raise RuntimeError(f"{label}: full project cache seed did not complete")
+    deadline = time.monotonic() + args.budget_minutes * 60
     original = manifest(cache)
     if not original:
         raise RuntimeError("Empty full project cache")
@@ -257,6 +284,8 @@ def execute(args, report, out):
             entry["products_after"] = compare(expected_products, products)
             entry["target_after_sha256"] = after[target][1] if target in after else None
             entry["complete"] = entry["ap"]["complete"]
+            # Retain diagnostics and every product mismatch, not merely the selected product.
+            entry["product_integrity"] = entry["products_after"]["equal"]
         except Exception as exc:
             entry["complete"] = False
             entry["error"] = str(exc)
@@ -313,9 +342,10 @@ def execute(args, report, out):
                 modern_minus_legacy_seconds=pairs, median=statistics.median(pairs) if pairs else None)
     candidate = "modern" if windows else "copy"
     candidate_trials = [x for x in report["trials"] if x["restore_mode"] == candidate and not x["zero_analysis"]]
-    report["candidate_integrity"] = all(x.get("complete") and x["target_after_sha256"] == original[target][1]
+    report["candidate_integrity"] = all(x.get("complete") and x.get("product_integrity") and x["target_after_sha256"] == original[target][1]
                                        for x in candidate_trials) and len(candidate_trials) == args.rounds + 1
-    report["all_comparisons_complete"] = all(x.get("complete") for x in report["trials"])
+    report["all_comparisons_complete"] = (len(report["trials"]) == len(cells) * (args.rounds + 1)
+                                          and all(x.get("complete") for x in report["trials"]))
     # A completed experiment is not an automatic performance acceptance decision.
     report["status"] = "COMPLETE" if report["candidate_integrity"] and report["all_comparisons_complete"] else "INCOMPLETE_OR_FAILED"
     save()
@@ -328,7 +358,9 @@ def main():
     parser.add_argument("--target", required=True, choices=("Windows", "Android"))
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--rounds", type=int, default=5)
-    parser.add_argument("--budget-minutes", type=int, default=95)
+    parser.add_argument("--budget-minutes", type=int, default=160)
+    parser.add_argument("--seed-timeout-seconds", type=int, default=7200)
+    parser.add_argument("--bundle-metadata", required=True, type=Path)
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)

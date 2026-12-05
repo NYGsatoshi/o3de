@@ -7,9 +7,11 @@ on:
     paths:
       - .github/workflows/pr20230-full-project-paired.yml
       - scripts/build/tests/pr20230_full_project_compare.py
+      - scripts/build/tests/pr20230_runtime_bundle.py
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: pr20230-full-project-paired
   cancel-in-progress: false
@@ -17,27 +19,24 @@ env:
   PR_HEAD: ce0ac419d7af988d926a4166b39cace2050390fb
   LY_PACKAGE_SERVER_URLS: https://prod.packages.o3debinaries.org;https://dev.packages.o3debinaries.org
 jobs:
-  windows:
+  windows-build:
     if: github.repository == 'NYGsatoshi/o3de'
     runs-on: windows-2022
     timeout-minutes: 355
     steps:
-      - name: Checkout verification scripts
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          path: checks
-          sparse-checkout: scripts/build/tests
-          persist-credentials: false
-
-      - name: Checkout the exact PR source
+      - name: Checkout exact engine
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: NYGsatoshi/o3de
           ref: ${{ env.PR_HEAD }}
-          path: src
           show-progress: false
           persist-credentials: false
-
+      - name: Checkout exact verification harness
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: .pr20230-checks
+          sparse-checkout: scripts/build/tests
+          persist-credentials: false
       - name: Prepare workspace disk
         uses: samypr100/setup-dev-drive@b9079d2711b01ed39de859c79c96484bfd80e078
         with:
@@ -47,36 +46,43 @@ jobs:
           workspace-copy: true
           trusted-dev-drive: true
 
-      - name: Set short paths and confirm revisions
+      - name: Verify revisions and prepare production-aligned paths
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
         shell: pwsh
         run: |
-          $engine = (Resolve-Path src).Path
-          $scripts = (Resolve-Path checks/scripts/build/tests).Path
-          $head = git -C src rev-parse HEAD
-          if ($LASTEXITCODE -ne 0 -or $head -cne $env:PR_HEAD) { throw "Unexpected engine commit $head" }
-          $checks = git -C checks rev-parse HEAD
-          if ($LASTEXITCODE -ne 0 -or $checks -cne $env:GITHUB_SHA) { throw "Unexpected test commit $checks" }
-          $driveRoot = [IO.Path]::GetPathRoot($engine)
+          $ErrorActionPreference = 'Stop'
+          $root = (Get-Location).Path
+          $scripts = Join-Path $root '.pr20230-checks/scripts/build/tests'
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:PR_HEAD) { throw "Wrong engine revision: $head" }
+          $check = git -C .pr20230-checks rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $check -cne $env:GITHUB_SHA) { throw "Wrong harness revision: $check" }
           $dirs = @{
-            ENGINE = $engine
+            ENGINE = $root
             SCRIPTS = $scripts
-            BUILD = (Join-Path $driveRoot b)
-            PROBE = (Join-Path $driveRoot p30)
-            LY_3RDPARTY_PATH = (Join-Path $driveRoot thirdparty)
-            TEMP = (Join-Path $driveRoot tmp)
-            TMP = (Join-Path $driveRoot tmp)
+            BUILD = (Join-Path $root 'build/windows')
+            LY_3RDPARTY_PATH = (Join-Path $root '3rdParty')
+            EVIDENCE = (Join-Path $root 'pr20230-evidence')
+            BUNDLE = (Join-Path $root 'pr20230-bundle')
+            TEMP = (Join-Path ([IO.Path]::GetPathRoot($root)) 'tmp')
+            TMP = (Join-Path ([IO.Path]::GetPathRoot($root)) 'tmp')
           }
           foreach ($key in $dirs.Keys) {
             New-Item -ItemType Directory -Force -Path $dirs[$key] | Out-Null
             "$key=$($dirs[$key])" >> $env:GITHUB_ENV
           }
-          Write-Output "Engine $head; verification scripts $checks"
-          git -C src config core.longpaths true
-          git -C src lfs pull
-          if ($LASTEXITCODE -ne 0) { throw "Full LFS pull failed" }
-          $lfs = @(git -C src lfs ls-files)
-          if ($LASTEXITCODE -ne 0 -or @($lfs | Where-Object { $_ -match '^[0-9a-f]+ - ' }).Count -gt 0) { throw "Unmaterialized LFS files remain" }
+          # Match the production package cache and registry location.
+          $registry = Join-Path $root '.o3de'
+          New-Item -ItemType Directory -Force -Path $registry | Out-Null
+          $homeRegistry = Join-Path $env:USERPROFILE '.o3de'
+          if (-not (Test-Path -LiteralPath $homeRegistry)) {
+            New-Item -ItemType SymbolicLink -Path $homeRegistry -Target $registry | Out-Null
+          }
+          git config core.longpaths true
+          git lfs pull --include='*.ico,*.bmp'
+          if ($LASTEXITCODE -ne 0) { throw "LFS fetch failed" }
+          python -m py_compile (Join-Path $scripts 'pr20230_runtime_bundle.py') (Join-Path $scripts 'pr20230_full_project_compare.py')
+          if ($LASTEXITCODE -ne 0) { throw "Harness syntax check failed" }
 
       - name: Set upstream CMake version
         uses: lukka/get-cmake@f176ccd3f28bda569c43aae4894f06b2435a3375
@@ -100,7 +106,40 @@ jobs:
         with:
           toolset: "14.44"
 
-      - name: Register pinned engine
+      - name: Restore pinned successful AR cache if accessible
+        id: seed
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.PR20230_UPSTREAM_ACTIONS_READ_TOKEN || github.token }}
+        run: |
+          python (Join-Path $env:SCRIPTS 'pr20230_runtime_bundle.py') seed --engine $env:ENGINE --target Windows --evidence $env:EVIDENCE
+          exit $LASTEXITCODE
+
+      - name: Restore previous verification compiler cache if needed
+        if: steps.seed.outputs.restored != 'true'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ env.ENGINE }}\.ccache
+          key: pr20230-windows-msvc1444-${{ env.PR_HEAD }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            pr20230-windows-msvc1444-${{ env.PR_HEAD }}-
+
+      - name: Install production ccache version
+        shell: pwsh
+        run: |
+          choco install ccache --version=4.14.4 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "ccache install failed" }
+          $ccache = (Get-Command ccache.exe -ErrorAction Stop).Source
+          $version = & $ccache --version
+          if ($LASTEXITCODE -ne 0 -or ($version -join ' ') -notmatch 'ccache version 4\.14\.4(?:\s|$)') { throw "Unexpected ccache version" }
+          "CMAKE_C_COMPILER_LAUNCHER=$ccache" >> $env:GITHUB_ENV
+          "CMAKE_CXX_COMPILER_LAUNCHER=$ccache" >> $env:GITHUB_ENV
+          "CCACHE_DIR=$(Join-Path $env:ENGINE '.ccache')" >> $env:GITHUB_ENV
+          "CCACHE_MAXSIZE=10G" >> $env:GITHUB_ENV
+          "CCACHE_NOHASHDIR=true" >> $env:GITHUB_ENV
+          "CCACHE_INODECACHE=true" >> $env:GITHUB_ENV
+
+      - name: Bootstrap exact engine Python and registration
         working-directory: ${{ env.ENGINE }}
         shell: pwsh
         run: |
@@ -108,37 +147,181 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "O3DE Python bootstrap failed" }
           & .\scripts\o3de.bat register --this-engine
           if ($LASTEXITCODE -ne 0) { throw "Engine registration failed" }
-
-      - name: Compile the native AssetProcessorBatch target
+      - name: Compile native AssetProcessorBatch only
+        id: build
         shell: pwsh
-        timeout-minutes: 240
+        timeout-minutes: 310
+        run: |
+          ccache --zero-stats
+          if ($LASTEXITCODE -ne 0) { throw "ccache initialization failed" }
+          & cmake -S $env:ENGINE -B $env:BUILD -G "Visual Studio 17 2022" -A x64 -T "v143,version=14.44" "-DLY_PROJECTS=AutomatedTesting" "-DCMAKE_SYSTEM_VERSION=10.0"
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+          & cmake --build $env:BUILD --target AssetProcessorBatch --config profile -- /m /nologo
+          $buildExit = $LASTEXITCODE
+          ccache --show-stats
+          if ($buildExit -ne 0) { exit $buildExit }
+
+      - name: Preserve partial compiler cache on build failure
+        if: ${{ !cancelled() && steps.build.outcome == 'failure' }}
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        continue-on-error: true
+        with:
+          path: ${{ env.ENGINE }}\.ccache
+          key: pr20230-windows-msvc1444-${{ env.PR_HEAD }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Pack verified AP runtime and optional AR seed
+        shell: pwsh
+        run: |
+          python (Join-Path $env:SCRIPTS 'pr20230_runtime_bundle.py') pack --engine $env:ENGINE --target Windows --evidence $env:EVIDENCE --bundle $env:BUNDLE
+          exit $LASTEXITCODE
+      - name: Upload Windows runtime
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pr20230-windows-runtime
+          path: ${{ env.BUNDLE }}
+          compression-level: 0
+          overwrite: true
+          retention-days: 3
+          if-no-files-found: error
+      - name: Upload Windows build provenance
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pr20230-windows-build-evidence-${{ github.run_attempt }}
+          path: ${{ env.EVIDENCE }}
+          if-no-files-found: warn
+          retention-days: 30
+
+  windows-compare:
+    needs: windows-build
+    runs-on: windows-2022
+    timeout-minutes: 355
+    steps:
+      - name: Checkout exact engine
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: NYGsatoshi/o3de
+          ref: ${{ env.PR_HEAD }}
+          show-progress: false
+          persist-credentials: false
+      - name: Checkout exact verification harness
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: .pr20230-checks
+          sparse-checkout: scripts/build/tests
+          persist-credentials: false
+      - name: Prepare workspace disk
+        uses: samypr100/setup-dev-drive@b9079d2711b01ed39de859c79c96484bfd80e078
+        with:
+          drive-size: 130GB
+          drive-format: NTFS
+          drive-path: D:/dev_drive.vhdx
+          workspace-copy: true
+          trusted-dev-drive: true
+
+      - name: Verify revisions and prepare production-aligned paths
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Get-Location).Path
+          $scripts = Join-Path $root '.pr20230-checks/scripts/build/tests'
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:PR_HEAD) { throw "Wrong engine revision: $head" }
+          $check = git -C .pr20230-checks rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $check -cne $env:GITHUB_SHA) { throw "Wrong harness revision: $check" }
+          $dirs = @{
+            ENGINE = $root
+            SCRIPTS = $scripts
+            BUILD = (Join-Path $root 'build/windows')
+            LY_3RDPARTY_PATH = (Join-Path $root '3rdParty')
+            EVIDENCE = (Join-Path $root 'pr20230-evidence')
+            BUNDLE = (Join-Path $root 'pr20230-bundle')
+            TEMP = (Join-Path ([IO.Path]::GetPathRoot($root)) 'tmp')
+            TMP = (Join-Path ([IO.Path]::GetPathRoot($root)) 'tmp')
+          }
+          foreach ($key in $dirs.Keys) {
+            New-Item -ItemType Directory -Force -Path $dirs[$key] | Out-Null
+            "$key=$($dirs[$key])" >> $env:GITHUB_ENV
+          }
+          # Match the production package cache and registry location.
+          $registry = Join-Path $root '.o3de'
+          New-Item -ItemType Directory -Force -Path $registry | Out-Null
+          $homeRegistry = Join-Path $env:USERPROFILE '.o3de'
+          if (-not (Test-Path -LiteralPath $homeRegistry)) {
+            New-Item -ItemType SymbolicLink -Path $homeRegistry -Target $registry | Out-Null
+          }
+          git config core.longpaths true
+          git lfs pull
+          if ($LASTEXITCODE -ne 0) { throw "LFS fetch failed" }
+          $lfs = @(git lfs ls-files)
+          if ($LASTEXITCODE -ne 0 -or @($lfs | Where-Object { $_ -match '^[0-9a-f]+ - ' }).Count -gt 0) { throw "Unmaterialized LFS files remain" }
+          $lfs | Set-Content (Join-Path $dirs.EVIDENCE 'lfs.txt')
+          python -m py_compile (Join-Path $scripts 'pr20230_runtime_bundle.py') (Join-Path $scripts 'pr20230_full_project_compare.py')
+          if ($LASTEXITCODE -ne 0) { throw "Harness syntax check failed" }
+
+      - name: Set upstream CMake version
+        uses: lukka/get-cmake@f176ccd3f28bda569c43aae4894f06b2435a3375
+        with:
+          cmakeVersion: 4.2.3
+
+      - name: Ensure pinned MSVC toolset is installed
+        shell: pwsh
+        run: |
+          $installerDir = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vs = & (Join-Path $installerDir vswhere.exe) -latest -products '*' -version '[17.0,18.0)' -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vs) { throw "Visual Studio 2022 was not found" }
+          $compiler = Join-Path $vs 'VC\Tools\MSVC\14.44*\bin\Hostx64\x64\cl.exe'
+          if (-not (Test-Path $compiler)) {
+            $install = Start-Process (Join-Path $installerDir setup.exe) -ArgumentList ('modify --installPath "{0}" --add Microsoft.VisualStudio.Component.VC.14.44.x86.x64 --quiet --norestart' -f $vs) -Wait -PassThru
+            if ($install.ExitCode -notin 0,3010 -or -not (Test-Path $compiler)) { throw "MSVC 14.44 installation failed ($($install.ExitCode))" }
+          }
+
+      - name: Initialize native compiler
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          toolset: "14.44"
+
+      - name: Bootstrap exact engine Python and registration
+        working-directory: ${{ env.ENGINE }}
+        shell: pwsh
+        run: |
+          & .\python\get_python.bat
+          if ($LASTEXITCODE -ne 0) { throw "O3DE Python bootstrap failed" }
+          & .\scripts\o3de.bat register --this-engine
+          if ($LASTEXITCODE -ne 0) { throw "Engine registration failed" }
+      - name: Reconstruct same CMake paths and runtime packages
+        shell: pwsh
+        timeout-minutes: 25
         run: |
           & cmake -S $env:ENGINE -B $env:BUILD -G "Visual Studio 17 2022" -A x64 -T "v143,version=14.44" "-DLY_PROJECTS=AutomatedTesting" "-DCMAKE_SYSTEM_VERSION=10.0"
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
-          & cmake --build $env:BUILD --target AssetProcessorBatch --config profile --parallel 3
-          if ($LASTEXITCODE -ne 0) { throw "Native compilation failed" }
-          Get-FileHash (Join-Path $env:BUILD "bin/profile/AssetProcessorBatch.exe") -Algorithm SHA256
-
-      - name: Run full AutomatedTesting paired Windows trials
+      - name: Download Windows runtime from build job
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
+        with:
+          name: pr20230-windows-runtime
+          path: ${{ env.BUNDLE }}
+      - name: Verify and restore Windows runtime
         shell: pwsh
-        timeout-minutes: 105
         run: |
-          $script = Join-Path $env:SCRIPTS 'pr20230_full_project_compare.py'
-          python -m py_compile $script
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python $script --engine $env:ENGINE --build $env:BUILD --target Windows --rounds 5 --budget-minutes 95 --output (Join-Path $env:GITHUB_WORKSPACE evidence/windows)
+          python (Join-Path $env:SCRIPTS 'pr20230_runtime_bundle.py') unpack --engine $env:ENGINE --target Windows --evidence $env:EVIDENCE --bundle $env:BUNDLE
           exit $LASTEXITCODE
-
-      - name: Upload Windows raw comparison evidence
+      - name: Execute full Windows AP counterfactuals
+        shell: pwsh
+        timeout-minutes: 315
+        run: |
+          python (Join-Path $env:SCRIPTS 'pr20230_full_project_compare.py') --engine $env:ENGINE --build $env:BUILD --target Windows --rounds 5 --seed-timeout-seconds 7200 --budget-minutes 160 --bundle-metadata (Join-Path $env:EVIDENCE 'bundle-metadata.json') --output $env:EVIDENCE
+          exit $LASTEXITCODE
+      - name: Upload Windows comparison evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: pr20230-full-windows-${{ github.run_attempt }}
-          path: evidence/windows/
+          path: ${{ env.EVIDENCE }}
           if-no-files-found: warn
           retention-days: 30
 
-  android:
+  android-build:
     if: github.repository == 'NYGsatoshi/o3de'
     runs-on: ubuntu-22.04
     timeout-minutes: 355
@@ -163,73 +346,204 @@ jobs:
           remove-codeql: true
           remove-docker-images: true
 
-      - name: Checkout comparison harness
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          path: checks
-          sparse-checkout: scripts/build/tests
-          persist-credentials: false
-
-      - name: Checkout exact engine source
+      - name: Checkout exact engine
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: NYGsatoshi/o3de
           ref: ${{ env.PR_HEAD }}
-          path: src
           show-progress: false
           persist-credentials: false
-
-      - name: Verify revisions and harness syntax
+      - name: Checkout exact verification harness
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: .pr20230-checks
+          sparse-checkout: scripts/build/tests
+          persist-credentials: false
+      - name: Verify source and prepare paths
         run: |
-          test "$(git -C src rev-parse HEAD)" = "$PR_HEAD"
-          test "$(git -C checks rev-parse HEAD)" = "$GITHUB_SHA"
-          python3 -m py_compile checks/scripts/build/tests/pr20230_full_project_compare.py
-          mkdir -p evidence/android
-          printf 'engine=%s\nverification=%s\n' "$PR_HEAD" "$GITHUB_SHA" > evidence/android/revisions.txt
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PR_HEAD"
+          test "$(git -C .pr20230-checks rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p 3rdParty .o3de pr20230-evidence pr20230-bundle
+          if [ ! -e "$HOME/.o3de" ]; then ln -s "$GITHUB_WORKSPACE/.o3de" "$HOME/.o3de"; fi
+          echo "ENGINE=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "SCRIPTS=$GITHUB_WORKSPACE/.pr20230-checks/scripts/build/tests" >> "$GITHUB_ENV"
+          echo "LY_3RDPARTY_PATH=$GITHUB_WORKSPACE/3rdParty" >> "$GITHUB_ENV"
+          echo "EVIDENCE=$GITHUB_WORKSPACE/pr20230-evidence" >> "$GITHUB_ENV"
+          echo "BUNDLE=$GITHUB_WORKSPACE/pr20230-bundle" >> "$GITHUB_ENV"
+          git lfs pull --include='*.ico,*.bmp'
+          python3 -m py_compile .pr20230-checks/scripts/build/tests/pr20230_runtime_bundle.py .pr20230-checks/scripts/build/tests/pr20230_full_project_compare.py
 
       - uses: lukka/get-cmake@f176ccd3f28bda569c43aae4894f06b2435a3375
         with:
           cmakeVersion: "4.2.3"
           ninjaVersion: "1.13.2"
-
-      - name: Fetch complete LFS sources and host dependencies
-        working-directory: src
+      - name: Install Linux host dependencies
         run: |
-          git lfs pull
-          git lfs ls-files > "$GITHUB_WORKSPACE/evidence/android/lfs.txt"
-          if grep -Eq '^[0-9a-f]+ - ' "$GITHUB_WORKSPACE/evidence/android/lfs.txt"; then
-            echo "::error::Unmaterialized LFS files remain"
-            exit 1
-          fi
           pkglist=scripts/build/build_node/Platform/Linux/package-list.ubuntu-jammy.txt
           mapfile -t packages < <(awk 'NF && $1 !~ /^#/ && $1 != "java-11-amazon-corretto-jdk" {print $1}' "$pkglist")
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "${packages[@]}"
-          mkdir -p "$GITHUB_WORKSPACE/src/3rdParty"
-          echo "LY_3RDPARTY_PATH=$GITHUB_WORKSPACE/src/3rdParty" >> "$GITHUB_ENV"
+          sudo apt-get install -y --no-install-recommends "${packages[@]}" libevdev2
+
+      - name: Restore pinned successful AR cache if accessible
+        id: seed
+        env:
+          GH_TOKEN: ${{ secrets.PR20230_UPSTREAM_ACTIONS_READ_TOKEN || github.token }}
+        run: |
+          python3 "$SCRIPTS/pr20230_runtime_bundle.py" seed --engine "$ENGINE" --target Android --evidence "$EVIDENCE"
+      - name: Restore previous verification compiler cache if needed
+        if: steps.seed.outputs.restored != 'true'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: .ccache
+          key: pr20230-linux-ap-${{ env.PR_HEAD }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            pr20230-linux-ap-${{ env.PR_HEAD }}-
+      - name: Configure host compiler cache
+        run: |
+          sudo apt-get install -y ccache
+          echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=10G" >> "$GITHUB_ENV"
+          echo "CCACHE_NOHASHDIR=true" >> "$GITHUB_ENV"
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+      - name: Bootstrap engine Python and register
+        run: |
           ./python/get_python.sh
           ./scripts/o3de.sh register --this-engine
+      - name: Compile full-project AssetProcessorBatch only
+        id: build
+        timeout-minutes: 310
+        run: |
+          ccache --zero-stats
+          cmake -S . -B build/linux -G 'Ninja Multi-Config' -DLY_PROJECTS=AutomatedTesting
+          set +e
+          cmake --build build/linux --target AssetProcessorBatch --config profile --parallel 3
+          status=$?
+          ccache --show-stats
+          exit "$status"
+      - name: Preserve partial compiler cache on build failure
+        if: ${{ !cancelled() && steps.build.outcome == 'failure' }}
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        continue-on-error: true
+        with:
+          path: .ccache
+          key: pr20230-linux-ap-${{ env.PR_HEAD }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Pack verified Linux AP runtime and optional Android seed
+        run: |
+          python3 "$SCRIPTS/pr20230_runtime_bundle.py" pack --engine "$ENGINE" --target Android --evidence "$EVIDENCE" --bundle "$BUNDLE"
+      - name: Upload Android runtime
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pr20230-android-runtime
+          path: pr20230-bundle/
+          compression-level: 1
+          overwrite: true
+          retention-days: 3
+          if-no-files-found: error
+      - name: Upload Android build provenance
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pr20230-android-build-evidence-${{ github.run_attempt }}
+          path: pr20230-evidence/
+          if-no-files-found: warn
+          retention-days: 30
 
-      - name: Build full project AssetProcessorBatch on Linux
-        working-directory: src
-        timeout-minutes: 235
+  android-compare:
+    needs: android-build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 355
+    env:
+      LY_MIN_MEMORY_PER_CORE: "2097152"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Check available disk space
+        id: disk
+        run: |
+          avail=$(df -BG --output=avail "$GITHUB_WORKSPACE" | tail -1 | tr -d ' G')
+          if (( avail < 85 )); then echo 'expand=true' >> "$GITHUB_OUTPUT"; fi
+
+      - name: Expand workspace
+        if: steps.disk.outputs.expand == 'true'
+        uses: easimon/maximize-build-space@fc881a613ad2a34aca9c9624518214ebc21dfc0c
+        with:
+          root-reserve-mb: 8000
+          swap-size-mb: 512
+          remove-dotnet: true
+          remove-haskell: true
+          remove-codeql: true
+          remove-docker-images: true
+
+      - name: Checkout exact engine
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: NYGsatoshi/o3de
+          ref: ${{ env.PR_HEAD }}
+          show-progress: false
+          persist-credentials: false
+      - name: Checkout exact verification harness
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: .pr20230-checks
+          sparse-checkout: scripts/build/tests
+          persist-credentials: false
+      - name: Verify source and prepare paths
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PR_HEAD"
+          test "$(git -C .pr20230-checks rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p 3rdParty .o3de pr20230-evidence pr20230-bundle
+          if [ ! -e "$HOME/.o3de" ]; then ln -s "$GITHUB_WORKSPACE/.o3de" "$HOME/.o3de"; fi
+          echo "ENGINE=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "SCRIPTS=$GITHUB_WORKSPACE/.pr20230-checks/scripts/build/tests" >> "$GITHUB_ENV"
+          echo "LY_3RDPARTY_PATH=$GITHUB_WORKSPACE/3rdParty" >> "$GITHUB_ENV"
+          echo "EVIDENCE=$GITHUB_WORKSPACE/pr20230-evidence" >> "$GITHUB_ENV"
+          echo "BUNDLE=$GITHUB_WORKSPACE/pr20230-bundle" >> "$GITHUB_ENV"
+          git lfs pull
+          git lfs ls-files > pr20230-evidence/lfs.txt
+          if grep -Eq '^[0-9a-f]+ - ' pr20230-evidence/lfs.txt; then
+            echo "::error::Unmaterialized LFS files remain"
+            exit 1
+          fi
+          python3 -m py_compile .pr20230-checks/scripts/build/tests/pr20230_runtime_bundle.py .pr20230-checks/scripts/build/tests/pr20230_full_project_compare.py
+
+      - uses: lukka/get-cmake@f176ccd3f28bda569c43aae4894f06b2435a3375
+        with:
+          cmakeVersion: "4.2.3"
+          ninjaVersion: "1.13.2"
+      - name: Install Linux host dependencies
+        run: |
+          pkglist=scripts/build/build_node/Platform/Linux/package-list.ubuntu-jammy.txt
+          mapfile -t packages < <(awk 'NF && $1 !~ /^#/ && $1 != "java-11-amazon-corretto-jdk" {print $1}' "$pkglist")
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${packages[@]}" libevdev2
+
+      - name: Bootstrap engine Python and register
+        run: |
+          ./python/get_python.sh
+          ./scripts/o3de.sh register --this-engine
+      - name: Reconstruct same CMake paths and runtime packages
+        timeout-minutes: 25
         run: |
           cmake -S . -B build/linux -G 'Ninja Multi-Config' -DLY_PROJECTS=AutomatedTesting
-          cmake --build build/linux --target AssetProcessorBatch --config profile --parallel 3
-          sha256sum build/linux/bin/profile/AssetProcessorBatch > "$GITHUB_WORKSPACE/evidence/android/binary.sha256"
-
-      - name: Run full AutomatedTesting paired Android target trials
-        timeout-minutes: 105
+      - name: Download Android runtime from build job
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
+        with:
+          name: pr20230-android-runtime
+          path: pr20230-bundle/
+      - name: Verify and restore Android runtime
         run: |
-          python3 checks/scripts/build/tests/pr20230_full_project_compare.py \
-            --engine src --build src/build/linux --target Android --rounds 5 \
-            --budget-minutes 95 --output evidence/android
-
-      - name: Upload Android raw comparison evidence
+          python3 "$SCRIPTS/pr20230_runtime_bundle.py" unpack --engine "$ENGINE" --target Android --evidence "$EVIDENCE" --bundle "$BUNDLE"
+      - name: Execute full Android AP counterfactuals
+        timeout-minutes: 315
+        run: |
+          python3 "$SCRIPTS/pr20230_full_project_compare.py" --engine "$ENGINE" --build build/linux --target Android --rounds 5 --seed-timeout-seconds 7200 --budget-minutes 160 --bundle-metadata "$EVIDENCE/bundle-metadata.json" --output "$EVIDENCE"
+      - name: Upload Android comparison evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: pr20230-full-android-${{ github.run_attempt }}
-          path: evidence/android/
+          path: pr20230-evidence/
           if-no-files-found: warn
           retention-days: 30
