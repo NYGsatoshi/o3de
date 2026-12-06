@@ -267,8 +267,8 @@ namespace UnitTests
 
         const auto& affectedSource = m_data->m_sourcePaths[0];
         const auto& unaffectedSource = m_data->m_sourcePaths[1];
-        const auto missing = m_data->m_productPaths.find(affectedSource.AbsolutePath().Native());
-        const auto intact = m_data->m_productPaths.find(unaffectedSource.AbsolutePath().Native());
+        const auto missing = m_data->m_productPaths.find(AZStd::string(affectedSource.AbsolutePath().c_str()));
+        const auto intact = m_data->m_productPaths.find(AZStd::string(unaffectedSource.AbsolutePath().c_str()));
         ASSERT_NE(missing, m_data->m_productPaths.end());
         ASSERT_NE(intact, m_data->m_productPaths.end());
         const QString missingPath = missing->second;
@@ -296,7 +296,7 @@ namespace UnitTests
         AssetUtilities::SetUseFileHashOverride(true, true);
         m_assetProcessorManager->SetVerifyCachedProducts(false);
 
-        const auto missing = m_data->m_productPaths.find(m_data->m_sourcePaths[0].AbsolutePath().Native());
+        const auto missing = m_data->m_productPaths.find(AZStd::string(m_data->m_sourcePaths[0].AbsolutePath().c_str()));
         ASSERT_NE(missing, m_data->m_productPaths.end());
         const QString missingPath = missing->second;
         ASSERT_TRUE(QFile::remove(missingPath));

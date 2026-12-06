@@ -12,7 +12,7 @@ import subprocess
 import sys
 import zipfile
 
-HEAD = "549ad69360449d871901a35345f882a2ae2f3c8d"
+HEAD = "0ad16c5ee0df317c1b181804277e457fa0244247"
 AR_RUN = 47336659079
 ARTIFACTS = {
     "Windows": (15845014771, "ff39acbb198817fd184c384ddf3255175a547531e2de1d74e2179be78df1caec"),

@@ -13,7 +13,7 @@ permissions:
   contents: read
   actions: read
 env:
-  PR_HEAD: 549ad69360449d871901a35345f882a2ae2f3c8d
+  PR_HEAD: 0ad16c5ee0df317c1b181804277e457fa0244247
   LY_PACKAGE_SERVER_URLS: https://prod.packages.o3debinaries.org;https://dev.packages.o3debinaries.org
 jobs:
   windows-native-tests:
@@ -112,14 +112,14 @@ jobs:
           python (Join-Path $env:SCRIPTS 'pr20230_runtime_bundle.py') seed --engine $env:ENGINE --target Windows --evidence $env:EVIDENCE
           exit $LASTEXITCODE
 
-      - name: Restore previous verification compiler cache if needed
-        if: steps.seed.outputs.restored != 'true'
+      - name: Restore previous verification compiler cache
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ${{ env.ENGINE }}\.ccache
           key: issue19773-windows-msvc1444-${{ env.PR_HEAD }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             issue19773-windows-msvc1444-${{ env.PR_HEAD }}-
+            issue19773-windows-msvc1444-549ad69360449d871901a35345f882a2ae2f3c8d-
 
       - name: Install production ccache version
         shell: pwsh
@@ -158,8 +158,8 @@ jobs:
           ccache --show-stats
           if ($buildExit -ne 0) { exit $buildExit }
 
-      - name: Preserve partial compiler cache on build failure
-        if: ${{ !cancelled() && steps.build.outcome == 'failure' }}
+      - name: Preserve compiler cache for follow-up verification
+        if: ${{ !cancelled() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') }}
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
         continue-on-error: true
         with:
@@ -252,14 +252,14 @@ jobs:
           GH_TOKEN: ${{ secrets.PR20230_UPSTREAM_ACTIONS_READ_TOKEN || github.token }}
         run: |
           python3 "$SCRIPTS/pr20230_runtime_bundle.py" seed --engine "$ENGINE" --target Android --evidence "$EVIDENCE"
-      - name: Restore previous verification compiler cache if needed
-        if: steps.seed.outputs.restored != 'true'
+      - name: Restore previous verification compiler cache
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: .ccache
           key: issue19773-linux-ap-${{ env.PR_HEAD }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             issue19773-linux-ap-${{ env.PR_HEAD }}-
+            issue19773-linux-ap-549ad69360449d871901a35345f882a2ae2f3c8d-
       - name: Configure host compiler cache
         run: |
           sudo apt-get install -y ccache
@@ -283,8 +283,8 @@ jobs:
           status=$?
           ccache --show-stats
           exit "$status"
-      - name: Preserve partial compiler cache on build failure
-        if: ${{ !cancelled() && steps.build.outcome == 'failure' }}
+      - name: Preserve compiler cache for follow-up verification
+        if: ${{ !cancelled() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') }}
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
         continue-on-error: true
         with:
