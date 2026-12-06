@@ -1,0 +1,64 @@
+# Copyright (c) Contributors to the Open 3D Engine Project.
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+name: PR20230 four-root production archive comparison
+on:
+  push:
+    branches: [test/pr20230-four-root-archive-20261206]
+    paths:
+      - .github/workflows/pr20230-four-root-archive.yml
+      - scripts/build/tests/pr20230_four_root_archive_compare.py
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: pr20230-four-root-archive
+  cancel-in-progress: false
+jobs:
+  windows-archive:
+    if: github.repository == 'NYGsatoshi/o3de'
+    runs-on: windows-2022
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            .github/workflows
+            scripts/build/tests
+          persist-credentials: false
+      - name: Verify archive-only production revision
+        shell: pwsh
+        run: |
+          $parent = git rev-parse HEAD^
+          if ($LASTEXITCODE -ne 0 -or $parent -cne 'b0ce95302c8a325405b7469fa7f3c38d8f4c69ec') { throw "Unexpected verification parent $parent" }
+          $blob = git rev-parse HEAD:.github/workflows/windows-build.yml
+          if ($LASTEXITCODE -ne 0 -or $blob -cne 'bc7827741c603b4be70137e833dff9ef7075339e') { throw "Archive workflow blob mismatch" }
+          python -m py_compile scripts/build/tests/pr20230_four_root_archive_compare.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: samypr100/setup-dev-drive@b9079d2711b01ed39de859c79c96484bfd80e078
+        with:
+          drive-size: 130GB
+          drive-format: NTFS
+          drive-path: D:/dev_drive.vhdx
+          workspace-copy: true
+          trusted-dev-drive: true
+      - name: Compare all four actual AR cache roots in alternating order
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
+        shell: pwsh
+        timeout-minutes: 185
+        env:
+          GH_TOKEN: ${{ secrets.PR20230_UPSTREAM_ACTIONS_READ_TOKEN || github.token }}
+        run: |
+          $work = Join-Path $env:DEV_DRIVE 'p30-four-root'
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'pr20230-four-root-evidence'
+          python scripts/build/tests/pr20230_four_root_archive_compare.py --work $work --output $evidence --rounds 5
+          exit $LASTEXITCODE
+      - name: Upload raw archive comparison evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pr20230-four-root-evidence-${{ github.run_attempt }}
+          path: pr20230-four-root-evidence/
+          if-no-files-found: error
+          retention-days: 30
