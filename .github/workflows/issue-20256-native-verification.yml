@@ -23,9 +23,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
-      BASE_SHA: 8227a4d409b6ff065f972820747b669aef467ce0
-      FIX_SHA: 6a733c6b114fddb13b3af85ae62a619bbfd950be
-      TEST_SHA: 6fc4523a8966bf3e67e816254c780536b56dc52c
+      BASE_SHA: 8a928aa113c98592d93d70c156dbbe8076307390
+      FIX_SHA: 322d819d0bca85a79729f3088d6701eb4770f0ed
+      TEST_BLOB: 97dd14052f40132f3c914088ec0c7db1767b52ac
       NATIVE_SOURCE: Code/Tools/AssetProcessor/native/utilities/ApplicationManagerBase.cpp
       TEST_SOURCE: Code/Tools/AssetProcessor/native/tests/ApplicationManagerTests.cpp
       LY_PACKAGE_SERVER_URLS: "https://prod.packages.o3debinaries.org;https://dev.packages.o3debinaries.org"
@@ -57,9 +57,8 @@ jobs:
         run: |
           git merge-base --is-ancestor "$BASE_SHA" HEAD
           git merge-base --is-ancestor "$FIX_SHA" HEAD
-          git merge-base --is-ancestor "$TEST_SHA" HEAD
           test "$(git rev-parse "HEAD:$NATIVE_SOURCE")" = "$(git rev-parse "$FIX_SHA:$NATIVE_SOURCE")"
-          test "$(git rev-parse "HEAD:$TEST_SOURCE")" = "$(git rev-parse "$TEST_SHA:$TEST_SOURCE")"
+          test "$(git rev-parse "HEAD:$TEST_SOURCE")" = "$TEST_BLOB"
           git diff --check "$BASE_SHA" HEAD
           git diff --stat "$BASE_SHA" HEAD
           git lfs install --local
@@ -99,7 +98,7 @@ jobs:
         id: build
         run: |
           cmake --build build/verify-20256 --config profile --target AssetProcessor.Tests AzTestRunner --parallel 2
-      - name: Fixed source - four regression cases and existing builder manager test
+      - name: Fixed source - six regression cases and existing builder manager test
         run: |
           mkdir -p issue-20256-results
           python3 scripts/verify-issue-20256.py fixed
@@ -108,7 +107,7 @@ jobs:
         run: |
           git restore --source="$BASE_SHA" -- "$NATIVE_SOURCE"
           test "$(git hash-object "$NATIVE_SOURCE")" = "$(git rev-parse "$BASE_SHA:$NATIVE_SOURCE")"
-          test "$(git hash-object "$TEST_SOURCE")" = "$(git rev-parse "$TEST_SHA:$TEST_SOURCE")"
+          test "$(git hash-object "$TEST_SOURCE")" = "$TEST_BLOB"
           cmake --build build/verify-20256 --config profile --target AssetProcessor.Tests AzTestRunner --parallel 2
           mkdir -p issue-20256-results
           python3 scripts/verify-issue-20256.py baseline
@@ -117,5 +116,80 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: issue-20256-linux-results
+          path: issue-20256-results/
+          if-no-files-found: warn
+
+  native-windows:
+    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/verify/20256-builder-retry'
+    runs-on: windows-2022
+    timeout-minutes: 300
+    env:
+      BASE_SHA: 8a928aa113c98592d93d70c156dbbe8076307390
+      FIX_SHA: 322d819d0bca85a79729f3088d6701eb4770f0ed
+      TEST_BLOB: 97dd14052f40132f3c914088ec0c7db1767b52ac
+      NATIVE_SOURCE: Code/Tools/AssetProcessor/native/utilities/ApplicationManagerBase.cpp
+      TEST_SOURCE: Code/Tools/AssetProcessor/native/tests/ApplicationManagerTests.cpp
+      LY_PACKAGE_SERVER_URLS: "https://prod.packages.o3debinaries.org;https://dev.packages.o3debinaries.org"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Enable long Git paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 16
+          persist-credentials: false
+          lfs: false
+      - name: Verify exact source provenance
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor $env:BASE_SHA HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Base is not an ancestor' }
+          git merge-base --is-ancestor $env:FIX_SHA HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Fix is not an ancestor' }
+          $fixed = git rev-parse "$($env:FIX_SHA):$($env:NATIVE_SOURCE)"
+          if ($LASTEXITCODE -ne 0) { throw 'Missing fixed source' }
+          $actual = git rev-parse "HEAD:$($env:NATIVE_SOURCE)"
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $fixed) { throw 'Unexpected production source' }
+          $test = git rev-parse "HEAD:$($env:TEST_SOURCE)"
+          if ($LASTEXITCODE -ne 0 -or $test -ne $env:TEST_BLOB) { throw 'Unexpected regression test source' }
+          git diff --check $env:BASE_SHA HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Whitespace validation failed' }
+          git lfs install --local
+          if ($LASTEXITCODE -ne 0) { throw 'Git LFS initialization failed' }
+          git lfs pull --include "*.ico,*.bmp"
+          if ($LASTEXITCODE -ne 0) { throw 'Git LFS pull failed' }
+          Get-PSDrive -PSProvider FileSystem
+      - name: Set up CMake
+        uses: lukka/get-cmake@f176ccd3f28bda569c43aae4894f06b2435a3375 # v4.2.3
+        with:
+          cmakeVersion: "4.2.3"
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          toolset: "14.44"
+      - name: Bootstrap O3DE Python and configure
+        shell: pwsh
+        run: |
+          $thirdParty = Join-Path $env:GITHUB_WORKSPACE '3rdParty'
+          New-Item -ItemType Directory -Force $thirdParty | Out-Null
+          & .\python\get_python.bat
+          if ($LASTEXITCODE -ne 0) { throw 'O3DE Python bootstrap failed' }
+          cmake --preset windows-vs -B build/verify-20256 -A x64 -T 'v143,version=14.44' "-DLY_3RDPARTY_PATH=$thirdParty" -DLY_PROJECTS=AutomatedTesting -DLY_DISABLE_TEST_MODULES=OFF -DLY_MONOLITHIC_GAME=OFF -DO3DE_TEST_IMPACT_NATIVE_TEST_TARGETS_ENABLED=OFF -DO3DE_TEST_IMPACT_PYTHON_TEST_TARGETS_ENABLED=OFF
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+      - name: Build real AssetProcessor.Tests
+        shell: pwsh
+        run: |
+          cmake --build build/verify-20256 --config profile --target AssetProcessor.Tests AzTestRunner --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Native test build failed' }
+      - name: Fixed source - six regression cases and existing builder manager test
+        shell: pwsh
+        run: |
+          python scripts/verify-issue-20256.py fixed
+          if ($LASTEXITCODE -ne 0) { throw 'Native regression tests failed' }
+      - name: Upload native test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: issue-20256-windows-results
           path: issue-20256-results/
           if-no-files-found: warn

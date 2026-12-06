@@ -22,18 +22,23 @@ NO_REPLACEMENT = [
 FIXED = NO_REPLACEMENT + [
     f"{SUITE}.CreateJobs_ReplacementBuilderAvailable_Retries",
     f"{SUITE}.ProcessJob_ReplacementBuilderAvailable_Retries",
+    f"{SUITE}.CreateJobs_RetryLimitReached_LeavesSpareBuilderUnused",
+    f"{SUITE}.ProcessJob_RetryLimitReached_LeavesSpareBuilderUnused",
     "BuilderManagerTest.GetBuilder_ReservesFirstBuilderForCreateJobs",
 ]
 
 
 def run_cases(cases, label):
-    modules = list(BIN.glob("*AssetProcessor.Tests.so"))
+    windows = sys.platform == "win32"
+    suffix = ".dll" if windows else ".so"
+    modules = list(BIN.glob(f"*AssetProcessor.Tests{suffix}"))
     if len(modules) != 1:
         raise RuntimeError(f"Expected one real AssetProcessor test module, found {modules}")
     xml_path = REPORTS / f"{label}.xml"
     xml_path.unlink(missing_ok=True)
-    args = [
-        "stdbuf", "-oL", "-eL", str(BIN / "AzTestRunner"), str(modules[0]), "AzRunUnitTests",
+    runner = BIN / ("AzTestRunner.exe" if windows else "AzTestRunner")
+    args = ([] if windows else ["stdbuf", "-oL", "-eL"]) + [
+        str(runner), str(modules[0]), "AzRunUnitTests",
         "--gtest_filter=" + ":".join(cases), f"--gtest_output=xml:{xml_path}",
     ]
     proc = subprocess.run(args, cwd=BIN, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -54,7 +59,7 @@ def check_fixed():
     for case in cases:
         if case.get("status") != "run" or case.get("result") != "completed" or list(case.findall("failure")) or list(case.findall("skipped")):
             raise RuntimeError(f"Native test did not pass: {case.attrib}")
-    print("PASS: four real regression tests and existing builder manager test")
+    print(f"PASS: all {len(FIXED)} real native test cases")
 
 
 def check_baseline():

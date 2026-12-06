@@ -19,7 +19,10 @@
 #include <AzCore/Settings/SettingsRegistryImpl.h>
 #include <unittests/UnitTestUtils.h>
 #include <native/unittests/MockConnectionHandler.h>
+#include <AzCore/Debug/TraceMessageBus.h>
 #include <AzCore/std/smart_ptr/make_shared.h>
+#include <AzCore/std/string/string_view.h>
+#include <native/assetprocessor.h>
 
 namespace UnitTests
 {
@@ -83,9 +86,47 @@ namespace UnitTests
         LeakDetectionFixture::TearDown();
     }
 
-
     namespace
     {
+        // Observe the real diagnostic rather than relying on a TestRunner trace redirector
+        // being installed by this fixture. Keep the messages visible in the verification logs.
+        class RetryTestTrace final : public AZ::Debug::TraceMessageBus::Handler
+        {
+        public:
+            RetryTestTrace()
+            {
+                BusConnect();
+            }
+
+            ~RetryTestTrace() override
+            {
+                BusDisconnect();
+            }
+
+            bool OnPreError(
+                const char* window, const char* /*file*/, int /*line*/, const char* /*function*/, const char* message) override
+            {
+                if (AZStd::string_view(window) == "Builder" &&
+                    AZStd::string_view(message).starts_with("BuildLost connection to asset builder "))
+                {
+                    ++m_lostConnectionCount;
+                }
+                else
+                {
+                    ADD_FAILURE() << window << ": " << message;
+                }
+                return false;
+            }
+
+            bool OnPreAssert(const char* /*file*/, int /*line*/, const char* /*function*/, const char* message) override
+            {
+                ADD_FAILURE() << message;
+                return false;
+            }
+
+            int m_lostConnectionCount = 0;
+        };
+
         // Start connected, then simulate the connection disappearing while a request is in flight.
         class RetryTestBuilder final : public AssetProcessor::Builder
         {
@@ -162,7 +203,8 @@ namespace UnitTests
     class ExternalBuilderRetryTest : public ApplicationManagerTest
     {
     protected:
-        void RunLostConnectionTest(AssetProcessor::BuilderPurpose purpose, int builderCount)
+        void RunLostConnectionTest(
+            AssetProcessor::BuilderPurpose purpose, int builderCount, int expectedRequests, int expectedAcquisitions)
         {
             AssetUtilities::QuitListener quitListener;
             RetryTestBuilderManager builderManager(purpose);
@@ -182,14 +224,13 @@ namespace UnitTests
             AssetBuilderSDK::AssetBuilderDesc registeredDesc;
             ASSERT_TRUE(m_applicationManager->FindBuilderInformation(desc.m_busId, registeredDesc));
 
+            RetryTestTrace trace;
             if (purpose == AssetProcessor::BuilderPurpose::CreateJobs)
             {
                 AssetBuilderSDK::CreateJobsRequest request;
                 AssetBuilderSDK::CreateJobsResponse response;
                 ASSERT_TRUE(registeredDesc.m_createJobFunction);
-                AZ_TEST_START_TRACE_SUPPRESSION;
                 registeredDesc.m_createJobFunction(request, response);
-                AZ_TEST_STOP_TRACE_SUPPRESSION(builderCount);
                 EXPECT_EQ(response.m_result, AssetBuilderSDK::CreateJobsResultCode::Failed);
                 EXPECT_TRUE(response.m_createJobOutputs.empty());
             }
@@ -198,40 +239,55 @@ namespace UnitTests
                 AssetBuilderSDK::ProcessJobRequest request;
                 AssetBuilderSDK::ProcessJobResponse response;
                 ASSERT_TRUE(registeredDesc.m_processJobFunction);
-                AZ_TEST_START_TRACE_SUPPRESSION;
                 registeredDesc.m_processJobFunction(request, response);
-                AZ_TEST_STOP_TRACE_SUPPRESSION(builderCount);
                 EXPECT_EQ(response.m_resultCode, AssetBuilderSDK::ProcessJobResult_Failed);
                 EXPECT_TRUE(response.m_outputProducts.empty());
             }
 
-            // Every available builder was used once, then acquisition failed. No extra retry is possible.
-            EXPECT_EQ(builderManager.m_acquisitionCount, static_cast<size_t>(builderCount + 1));
-            for (const auto& connection : connections)
+            // A failed replacement acquisition is distinct from reaching the platform retry limit.
+            EXPECT_EQ(builderManager.m_acquisitionCount, static_cast<size_t>(expectedAcquisitions));
+            for (size_t index = 0; index < connections.size(); ++index)
             {
-                EXPECT_EQ(connection->m_requestCount, 1);
+                EXPECT_EQ(connections[index]->m_requestCount, index < static_cast<size_t>(expectedRequests) ? 1 : 0);
             }
+#if defined(AZ_ENABLE_TRACING)
+            EXPECT_EQ(trace.m_lostConnectionCount, expectedRequests);
+#endif
         }
     };
 
     TEST_F(ExternalBuilderRetryTest, CreateJobs_NoReplacementBuilder_ReturnsFailure)
     {
-        RunLostConnectionTest(AssetProcessor::BuilderPurpose::CreateJobs, 1);
+        RunLostConnectionTest(AssetProcessor::BuilderPurpose::CreateJobs, 1, 1, 2);
     }
 
     TEST_F(ExternalBuilderRetryTest, ProcessJob_NoReplacementBuilder_ReturnsFailure)
     {
-        RunLostConnectionTest(AssetProcessor::BuilderPurpose::ProcessJob, 1);
+        RunLostConnectionTest(AssetProcessor::BuilderPurpose::ProcessJob, 1, 1, 2);
     }
 
     TEST_F(ExternalBuilderRetryTest, CreateJobs_ReplacementBuilderAvailable_Retries)
     {
-        RunLostConnectionTest(AssetProcessor::BuilderPurpose::CreateJobs, 2);
+        constexpr int expectedAcquisitions = AssetProcessor::RetriesForJobLostConnection > 1 ? 3 : 2;
+        RunLostConnectionTest(AssetProcessor::BuilderPurpose::CreateJobs, 2, 2, expectedAcquisitions);
     }
 
     TEST_F(ExternalBuilderRetryTest, ProcessJob_ReplacementBuilderAvailable_Retries)
     {
-        RunLostConnectionTest(AssetProcessor::BuilderPurpose::ProcessJob, 2);
+        constexpr int expectedAcquisitions = AssetProcessor::RetriesForJobLostConnection > 1 ? 3 : 2;
+        RunLostConnectionTest(AssetProcessor::BuilderPurpose::ProcessJob, 2, 2, expectedAcquisitions);
+    }
+
+    TEST_F(ExternalBuilderRetryTest, CreateJobs_RetryLimitReached_LeavesSpareBuilderUnused)
+    {
+        constexpr int maxAttempts = AssetProcessor::RetriesForJobLostConnection + 1;
+        RunLostConnectionTest(AssetProcessor::BuilderPurpose::CreateJobs, maxAttempts + 1, maxAttempts, maxAttempts);
+    }
+
+    TEST_F(ExternalBuilderRetryTest, ProcessJob_RetryLimitReached_LeavesSpareBuilderUnused)
+    {
+        constexpr int maxAttempts = AssetProcessor::RetriesForJobLostConnection + 1;
+        RunLostConnectionTest(AssetProcessor::BuilderPurpose::ProcessJob, maxAttempts + 1, maxAttempts, maxAttempts);
     }
 
     using BatchApplicationManagerTest = ::UnitTest::LeakDetectionFixture;
