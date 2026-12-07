@@ -8,6 +8,10 @@ on:
   push:
     branches:
       - verify/20256-builder-retry
+  pull_request:
+    branches:
+      - verify/20256-builder-retry
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -19,13 +23,21 @@ concurrency:
 
 jobs:
   native-linux:
-    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/verify/20256-builder-retry'
+    if: >-
+      github.repository == 'NYGsatoshi/o3de' &&
+      ((github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'verify/20256-builder-retry-ci') ||
+      (github.event_name != 'pull_request' && github.ref == 'refs/heads/verify/20256-builder-retry'))
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
       BASE_SHA: 8a928aa113c98592d93d70c156dbbe8076307390
       FIX_SHA: 322d819d0bca85a79729f3088d6701eb4770f0ed
-      TEST_BLOB: 97dd14052f40132f3c914088ec0c7db1767b52ac
+      TEST_BLOB: 04f03d3c714d09c80b0ef6e44ab805a216ca27f9
+      TEST_HEADER_BLOB: e92aeeccc46b29c8f4fed39b6528850c37ef9997
+      TEST_HEADER: Code/Tools/AssetProcessor/native/tests/ApplicationManagerTests.h
+      CHECKOUT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       NATIVE_SOURCE: Code/Tools/AssetProcessor/native/utilities/ApplicationManagerBase.cpp
       TEST_SOURCE: Code/Tools/AssetProcessor/native/tests/ApplicationManagerTests.cpp
       LY_PACKAGE_SERVER_URLS: "https://prod.packages.o3debinaries.org;https://dev.packages.o3debinaries.org"
@@ -50,15 +62,18 @@ jobs:
           remove-docker-images: true
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 16
           persist-credentials: false
           lfs: false
       - name: Verify exact source provenance
         run: |
+          test "$(git rev-parse HEAD)" = "$CHECKOUT_SHA"
           git merge-base --is-ancestor "$BASE_SHA" HEAD
           git merge-base --is-ancestor "$FIX_SHA" HEAD
           test "$(git rev-parse "HEAD:$NATIVE_SOURCE")" = "$(git rev-parse "$FIX_SHA:$NATIVE_SOURCE")"
           test "$(git rev-parse "HEAD:$TEST_SOURCE")" = "$TEST_BLOB"
+          test "$(git rev-parse "HEAD:$TEST_HEADER")" = "$TEST_HEADER_BLOB"
           git diff --check "$BASE_SHA" HEAD
           git diff --stat "$BASE_SHA" HEAD
           git lfs install --local
@@ -98,16 +113,17 @@ jobs:
         id: build
         run: |
           cmake --build build/verify-20256 --config profile --target AssetProcessor.Tests AzTestRunner --parallel 2
-      - name: Fixed source - six regression cases and existing builder manager test
+      - name: Fixed source - sixteen regression cases and existing builder manager test
         run: |
           mkdir -p issue-20256-results
           python3 scripts/verify-issue-20256.py fixed
-      - name: Baseline - same native tests must reproduce the specific crash
+      - name: Baseline - reproduce both specific crashes and pass unchanged controls
         if: "!cancelled() && steps.build.outcome == 'success'"
         run: |
           git restore --source="$BASE_SHA" -- "$NATIVE_SOURCE"
           test "$(git hash-object "$NATIVE_SOURCE")" = "$(git rev-parse "$BASE_SHA:$NATIVE_SOURCE")"
           test "$(git hash-object "$TEST_SOURCE")" = "$TEST_BLOB"
+          test "$(git hash-object "$TEST_HEADER")" = "$TEST_HEADER_BLOB"
           cmake --build build/verify-20256 --config profile --target AssetProcessor.Tests AzTestRunner --parallel 2
           mkdir -p issue-20256-results
           python3 scripts/verify-issue-20256.py baseline
@@ -120,13 +136,21 @@ jobs:
           if-no-files-found: warn
 
   native-windows:
-    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/verify/20256-builder-retry'
+    if: >-
+      github.repository == 'NYGsatoshi/o3de' &&
+      ((github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'verify/20256-builder-retry-ci') ||
+      (github.event_name != 'pull_request' && github.ref == 'refs/heads/verify/20256-builder-retry'))
     runs-on: windows-2022
     timeout-minutes: 300
     env:
       BASE_SHA: 8a928aa113c98592d93d70c156dbbe8076307390
       FIX_SHA: 322d819d0bca85a79729f3088d6701eb4770f0ed
-      TEST_BLOB: 97dd14052f40132f3c914088ec0c7db1767b52ac
+      TEST_BLOB: 04f03d3c714d09c80b0ef6e44ab805a216ca27f9
+      TEST_HEADER_BLOB: e92aeeccc46b29c8f4fed39b6528850c37ef9997
+      TEST_HEADER: Code/Tools/AssetProcessor/native/tests/ApplicationManagerTests.h
+      CHECKOUT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       NATIVE_SOURCE: Code/Tools/AssetProcessor/native/utilities/ApplicationManagerBase.cpp
       TEST_SOURCE: Code/Tools/AssetProcessor/native/tests/ApplicationManagerTests.cpp
       LY_PACKAGE_SERVER_URLS: "https://prod.packages.o3debinaries.org;https://dev.packages.o3debinaries.org"
@@ -136,12 +160,15 @@ jobs:
         run: git config --global core.longpaths true
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 16
           persist-credentials: false
           lfs: false
       - name: Verify exact source provenance
         shell: pwsh
         run: |
+          $actualHead = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actualHead -ne $env:CHECKOUT_SHA) { throw 'Unexpected checkout revision' }
           git merge-base --is-ancestor $env:BASE_SHA HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Base is not an ancestor' }
           git merge-base --is-ancestor $env:FIX_SHA HEAD
@@ -152,6 +179,8 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $actual -ne $fixed) { throw 'Unexpected production source' }
           $test = git rev-parse "HEAD:$($env:TEST_SOURCE)"
           if ($LASTEXITCODE -ne 0 -or $test -ne $env:TEST_BLOB) { throw 'Unexpected regression test source' }
+          $testHeader = git rev-parse "HEAD:$($env:TEST_HEADER)"
+          if ($LASTEXITCODE -ne 0 -or $testHeader -ne $env:TEST_HEADER_BLOB) { throw 'Unexpected regression test header' }
           git diff --check $env:BASE_SHA HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Whitespace validation failed' }
           git lfs install --local
@@ -181,7 +210,7 @@ jobs:
         run: |
           cmake --build build/verify-20256 --config profile --target AssetProcessor.Tests AzTestRunner --parallel 2
           if ($LASTEXITCODE -ne 0) { throw 'Native test build failed' }
-      - name: Fixed source - six regression cases and existing builder manager test
+      - name: Fixed source - sixteen regression cases and existing builder manager test
         shell: pwsh
         run: |
           python scripts/verify-issue-20256.py fixed

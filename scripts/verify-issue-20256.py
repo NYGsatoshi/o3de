@@ -24,6 +24,16 @@ FIXED = NO_REPLACEMENT + [
     f"{SUITE}.ProcessJob_ReplacementBuilderAvailable_Retries",
     f"{SUITE}.CreateJobs_RetryLimitReached_LeavesSpareBuilderUnused",
     f"{SUITE}.ProcessJob_RetryLimitReached_LeavesSpareBuilderUnused",
+    f"{SUITE}.CreateJobs_ReplacementBuilderSucceeds_ReturnsResponse",
+    f"{SUITE}.ProcessJob_ReplacementBuilderSucceeds_ReturnsResponse",
+    f"{SUITE}.CreateJobs_ShutdownBeforeRequest_DoesNotRunJob",
+    f"{SUITE}.ProcessJob_ShutdownBeforeRequest_DoesNotRunJob",
+    f"{SUITE}.CreateJobs_ShutdownDuringReplacement_NoBuilder_ReturnsFailure",
+    f"{SUITE}.ProcessJob_ShutdownDuringReplacement_NoBuilder_ReturnsFailure",
+    f"{SUITE}.ProcessJob_ShutdownDuringReplacement_DoesNotUseReplacement",
+    f"{SUITE}.ProcessJob_CancelledBeforeRequest_DoesNotRunJob",
+    f"{SUITE}.ProcessJob_CancelledDuringRequest_DoesNotRetry",
+    f"{SUITE}.ProcessJob_CancelledAfterDisconnect_DoesNotUseReplacement",
     "BuilderManagerTest.GetBuilder_ReservesFirstBuilderForCreateJobs",
 ]
 
@@ -42,24 +52,28 @@ def run_cases(cases, label):
         "--gtest_filter=" + ":".join(cases), f"--gtest_output=xml:{xml_path}",
     ]
     proc = subprocess.run(args, cwd=BIN, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True, errors="replace", timeout=180)
+                          text=True, errors="replace", timeout=240)
     (REPORTS / f"{label}.log").write_text(proc.stdout, encoding="utf-8")
     print(proc.stdout, flush=True)
     return proc, xml_path
 
 
-def check_fixed():
-    proc, xml_path = run_cases(FIXED, "fixed")
+def check_passing(expected, label):
+    proc, xml_path = run_cases(expected, label)
     if proc.returncode != 0 or not xml_path.is_file():
-        raise RuntimeError(f"Fixed native tests did not complete successfully: {proc.returncode}")
+        raise RuntimeError(f"{label} native tests did not complete successfully: {proc.returncode}")
     cases = ET.parse(xml_path).findall(".//testcase")
     actual = [f"{case.attrib['classname']}.{case.attrib['name']}" for case in cases]
-    if sorted(actual) != sorted(FIXED):
-        raise RuntimeError(f"Expected exactly {FIXED}; actual {actual}")
+    if sorted(actual) != sorted(expected):
+        raise RuntimeError(f"Expected exactly {expected}; actual {actual}")
     for case in cases:
         if case.get("status") != "run" or case.get("result") != "completed" or list(case.findall("failure")) or list(case.findall("skipped")):
             raise RuntimeError(f"Native test did not pass: {case.attrib}")
-    print(f"PASS: all {len(FIXED)} real native test cases")
+    print(f"PASS: {label}: all {len(expected)} real native test cases")
+
+
+def check_fixed():
+    check_passing(FIXED, "fixed")
 
 
 def check_baseline():
@@ -69,10 +83,20 @@ def check_baseline():
         # segmentation fault. A generic build/test failure is not reproduction.
         if (f"[ RUN      ] {case}" not in proc.stdout or
                 "no further builders are available. Job will not retry." not in proc.stdout or
+                f"Builder::RunJob<AssetBuilder::{case.split('.')[-1].split('_')[0]}NetRequest" not in proc.stdout or
                 not (proc.returncode in (-signal.SIGSEGV, 128 + signal.SIGSEGV) or
                      (proc.returncode != 0 and "signal Segmentation fault" in proc.stdout))):
             raise RuntimeError(f"Baseline did not reproduce the expected crash in {case}: {proc.returncode}")
     print("PASS: both unchanged retry loops reproduce the no-replacement crash")
+    # These are controls that should pass on both revisions. The old CreateJobs
+    # loop can crash during shutdown with no replacement, and the two all-lost
+    # replacement cases can crash on Linux, so they are not passing controls.
+    excluded = set(NO_REPLACEMENT + [
+        f"{SUITE}.CreateJobs_ReplacementBuilderAvailable_Retries",
+        f"{SUITE}.ProcessJob_ReplacementBuilderAvailable_Retries",
+        f"{SUITE}.CreateJobs_ShutdownDuringReplacement_NoBuilder_ReturnsFailure",
+    ])
+    check_passing([case for case in FIXED if case not in excluded], "baseline-controls")
 
 
 if __name__ == "__main__":
