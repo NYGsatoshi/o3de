@@ -1,0 +1,109 @@
+name: Build-node AWS SDK comparison
+
+on:
+  push:
+    branches:
+      - test/urllib3-aws-sdk-comparison
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  PIP_NO_CACHE_DIR: '1'
+  PYTHONNOUSERSITE: '1'
+  AWS_EC2_METADATA_DISABLED: 'true'
+
+jobs:
+  windows-full-install:
+    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/test/urllib3-aws-sdk-comparison'
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, minimum, aligned]
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/build
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.10.11'
+      - name: Prepare isolated comparison lock (baseline adds missing wheel hash only)
+        run: python scripts/build/tests/compare_build_node_aws_sdk.py lock ${{ matrix.variant }} --full --output comparison-requirements.txt
+      - name: Install entire Windows build-node lock
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r comparison-requirements.txt
+          python -m pip check
+
+  aws-regression:
+    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/test/urllib3-aws-sdk-comparison'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {variant: baseline, os: windows-2025, python: '3.10.11'}
+          - {variant: minimum, os: windows-2025, python: '3.10.11'}
+          - {variant: aligned, os: windows-2025, python: '3.10.11'}
+          - {variant: aligned, os: ubuntu-24.04, python: '3.10'}
+          - {variant: aligned, os: macos-15, python: '3.10'}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/build
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install exact hashed dependency subset
+        run: |
+          python -m pip install --upgrade pip
+          python scripts/build/tests/compare_build_node_aws_sdk.py lock ${{ matrix.variant }} --output comparison-requirements.txt
+          python -m pip install --require-hashes -r comparison-requirements.txt
+          python -m pip check
+      - name: Run isolated AWS regression tests and repeated transfer timing
+        run: python scripts/build/tests/compare_build_node_aws_sdk.py test ${{ matrix.variant }}
+
+  advisory-audit:
+    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/test/urllib3-aws-sdk-comparison'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/build/tests
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.10'
+      - name: Query OSV for each compared AWS and urllib3 pin
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import sys
+          import urllib.request
+          sys.path.insert(0, "scripts/build/tests")
+          from compare_build_node_aws_sdk import NAMES, VERSIONS
+          failed = False
+          for variant, versions in VERSIONS.items():
+              for name, version in zip(NAMES, versions):
+                  query = {"package": {"name": name, "ecosystem": "PyPI"}, "version": version}
+                  request = urllib.request.Request("https://api.osv.dev/v1/query",
+                      data=json.dumps(query).encode(), headers={"Content-Type": "application/json"})
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      result = json.load(response)
+                  findings = [v["id"] for v in result.get("vulns", []) if not v.get("withdrawn")]
+                  print(json.dumps({"variant": variant, "package": name,
+                                    "version": version, "advisory_ids": findings}))
+                  if variant == "aligned" and findings:
+                      failed = True
+          if failed:
+              raise SystemExit("Aligned candidate still has OSV findings in compared pins")
+          PY
