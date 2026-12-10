@@ -216,6 +216,10 @@ jobs:
 
 #### Windows Build ####
   Windows-Profile:
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_build }}
     uses: ./.github/workflows/windows-build.yml
     with:
@@ -225,11 +229,16 @@ jobs:
       platform: Windows
       type: profile
       last_artifact: ${{ !inputs.CLEAN_ARTIFACTS }} # If CLEAN_ARTIFACTS is false, then this returns true
+      cache_seed_run_id: ${{ github.repository == 'NYGsatoshi/o3de' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'AgentFix/20256-builder-retry-ci-recovery' && '47857205234' || '' }}
       msvc_toolset_version: *msvc_toolset_version
       msvc_platform_toolset: *msvc_platform_toolset
       cmake_version: *cmake_version
 
   Windows-Asset:
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_build }}
     needs: Windows-Profile
     uses: ./.github/workflows/windows-build.yml
@@ -244,6 +253,10 @@ jobs:
       cmake_version: *cmake_version
 
   Windows-Test:
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_build }}
     needs: Windows-Asset
     uses: ./.github/workflows/windows-build.yml
@@ -258,6 +271,10 @@ jobs:
       cmake_version: *cmake_version
 
   Windows-Release:
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_build }}
     uses: ./.github/workflows/windows-build.yml
     with:
@@ -267,6 +284,7 @@ jobs:
       platform: Windows
       type: release
       last_artifact: ${{ !inputs.CLEAN_ARTIFACTS }}
+      cache_seed_run_id: ${{ github.repository == 'NYGsatoshi/o3de' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'AgentFix/20256-builder-retry-ci-recovery' && '47857205234' || '' }}
       msvc_toolset_version: *msvc_toolset_version
       msvc_platform_toolset: *msvc_platform_toolset
       cmake_version: *cmake_version

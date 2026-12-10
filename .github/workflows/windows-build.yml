@@ -32,6 +32,11 @@ on:
       last_artifact:
         required: false
         type: boolean
+      cache_seed_run_id:
+        description: Optional trusted prior run containing a matching compiler cache artifact
+        required: false
+        type: string
+        default: ''
       msvc_toolset_version:
         required: false
         type: string
@@ -131,7 +136,7 @@ jobs:
         # Skip if this is a rerun to either freshly build or get artifacts from existing run
         uses: dawidd6/action-download-artifact@07ab29fd4a977ae4d2b275087cf67563dfdf0295 # v9
         id: last-run-id
-        if: ${{ inputs.last_artifact && steps.check-rerun.outputs.is_rerun != 'true' }}
+        if: ${{ inputs.last_artifact && steps.check-rerun.outputs.is_rerun != 'true' && !inputs.cache_seed_run_id }}
         continue-on-error: true
         with:
           workflow_search: true
@@ -160,7 +165,9 @@ jobs:
           name: O3DE-${{ inputs.platform }}-${{ inputs.config }}-build
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ env.DEV_DRIVE_WORKSPACE }}
-          run-id: ${{ steps.set-artifact-run-id.outputs.artifact_run_id || github.run_id }}
+          # On the first recovery build, seed from the known same-repository run.
+          # Reruns and dependent jobs use the current run's own artifacts.
+          run-id: ${{ (inputs.last_artifact && steps.check-rerun.outputs.is_rerun != 'true' && inputs.cache_seed_run_id) || steps.set-artifact-run-id.outputs.artifact_run_id || github.run_id }}
 
       - name: Extract artifact
         # Extract the tar file from the artifact
@@ -230,9 +237,13 @@ jobs:
         run: |
           echo "Installing dependencies"
           echo "Getting python..."
-          python\get_python.bat
+          $env:LY_3RDPARTY_PATH = "$env:DEV_DRIVE_WORKSPACE\3rdParty"
+          & .\python\get_python.bat
+          if ($LASTEXITCODE -ne 0) { throw "O3DE Python bootstrap failed (exit $LASTEXITCODE)" }
           echo "Installing additional python dependencies..."
-          python\pip.sh install tempfile2 PyGithub
+          # Use the Windows wrapper, not pip.sh (which can launch OpenWith).
+          & .\python\pip.cmd install tempfile2 PyGithub
+          if ($LASTEXITCODE -ne 0) { throw "Additional Python dependency installation failed (exit $LASTEXITCODE)" }
 
       - name: Build ${{ inputs.type }}
         # Builds with presets in ../scripts/build/Platform/Windows/build_config.json
