@@ -15,6 +15,7 @@ def EditorWorkflow_Issue1367SimulationTransition():
 
     EditorTestHelper(log_prefix="Issue 1367 simulation transition").open_level("Base")
     general.idle_enable(True)
+    general.idle_wait_frames(1)
     window = pyside_utils.get_editor_main_window()
     original_layout = general.get_view_pane_layout()
 
@@ -40,8 +41,13 @@ def EditorWorkflow_Issue1367SimulationTransition():
         wait("Editor window restored", window.isVisible)
 
     try:
-        general.set_view_pane_layout(0)
+        # Recreating an already active layout can collide with its live ViewportContext.
+        # Verify the required layout rather than rebuilding it unnecessarily.
+        if general.get_view_pane_layout() != 0:
+            general.set_view_pane_layout(0)
         wait("Single viewport layout active", lambda: general.get_view_pane_layout() == 0)
+        wait("Exactly one viewport is available", lambda: general.get_viewport_count() == 1)
+        wait("Editor window visible before simulation", window.isVisible)
         fullscreen_action = pyside_utils.get_action_for_menu_path(window, "Game", "Play Game", "Play Game (Maximized)")
         viewport_action = pyside_utils.get_action_for_menu_path(window, "Game", "Play Game", "Play Game")
         check("Both editor actions found", fullscreen_action is not None and viewport_action is not None)
@@ -51,7 +57,11 @@ def EditorWorkflow_Issue1367SimulationTransition():
         general.exit_game_mode()
         wait("Cleanup returned to edit mode", lambda: not general.is_in_game_mode())
         general.exit_simulation_mode()
-        general.set_view_pane_layout(original_layout)
+        wait("Cleanup exited simulation mode", lambda: not general.is_in_simulation_mode())
+        wait("Cleanup restored editor window", window.isVisible)
+        if general.get_view_pane_layout() != original_layout:
+            general.set_view_pane_layout(original_layout)
+        wait("Original layout restored", lambda: general.get_view_pane_layout() == original_layout)
 
 
 if __name__ == "__main__":

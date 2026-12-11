@@ -5,9 +5,6 @@
 name: Issue 1367 fullscreen preview verification
 
 on:
-  push:
-    branches:
-      - AgentFix/issue-1367-verification-recovery
   pull_request:
     branches:
       - fix/issue-1367
@@ -28,6 +25,12 @@ jobs:
     if: github.repository == 'NYGsatoshi/o3de' && (github.ref == 'refs/heads/AgentFix/issue-1367-verification-recovery' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'AgentFix/issue-1367-verification-recovery' && github.event.pull_request.base.sha == '71fda1127518944f96b0128ae22fe71f3192d6bd'))
     runs-on: windows-2022
     timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [fixed, baseline]
+    env:
+      VERIFICATION_PHASE: ${{ matrix.phase }}
     steps:
       - name: Enable long Git paths
         run: git config --global core.longpaths true
@@ -73,6 +76,11 @@ jobs:
         run: |
           python scripts/verify-issue-1367.py provenance
           if ($LASTEXITCODE -ne 0) { throw 'Copied workspace provenance failed' }
+          # Build each phase in a fresh runner, from the same test sources.
+          if ($env:VERIFICATION_PHASE -eq 'baseline') {
+            python scripts/verify-issue-1367.py restore-baseline
+            if ($LASTEXITCODE -ne 0) { throw 'Baseline provenance check failed' }
+          }
           & .\python\get_python.bat
           if ($LASTEXITCODE -ne 0) { throw 'Bundled Python bootstrap failed' }
           & .\python\python.cmd -m pip install --no-deps -e "$env:DEV_DRIVE_WORKSPACE\Tools\LyTestTools"
@@ -86,40 +94,43 @@ jobs:
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
         run: |
           cmake --build build/verify-1367 --config profile --target Editor AssetProcessor AssetProcessorBatch --parallel 2
-          if ($LASTEXITCODE -ne 0) { throw 'Fixed Editor build failed' }
+          if ($LASTEXITCODE -ne 0) { throw "$env:VERIFICATION_PHASE Editor build failed" }
           if (!(Test-Path build/verify-1367/bin/profile/Editor.exe)) { throw 'Editor executable missing' }
       - name: Process AutomatedTesting assets
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
         run: |
           & .\build\verify-1367\bin\profile\AssetProcessorBatch.exe --zeroAnalysisMode --ignoreFutureAssetDatabaseVersionError "--project-path=$env:DEV_DRIVE_WORKSPACE\AutomatedTesting" --platforms=pc,server
           if ($LASTEXITCODE -ne 0) { throw 'Asset processing failed' }
-      - name: Fixed - five exact Editor tests must pass
-        id: fixed
+      - name: Run the five exact Editor tests for this phase
+        id: editor-tests
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
         run: |
-          & .\python\python.cmd scripts/verify-issue-1367.py fixed
-          if ($LASTEXITCODE -ne 0) { throw 'Fixed Editor evidence gate failed' }
-      - name: Restore original production files and rebuild
-        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
+          & .\python\python.cmd scripts/verify-issue-1367.py $env:VERIFICATION_PHASE
+          if ($LASTEXITCODE -ne 0) { throw "$env:VERIFICATION_PHASE Editor evidence gate failed" }
+      - name: Stage Editor evidence on one drive
+        if: always()
+        shell: pwsh
         run: |
-          & .\python\python.cmd scripts/verify-issue-1367.py restore-baseline
-          if ($LASTEXITCODE -ne 0) { throw 'Baseline provenance check failed' }
-          cmake --build build/verify-1367 --config profile --target Editor --parallel 2
-          if ($LASTEXITCODE -ne 0) { throw 'Baseline Editor build failed' }
-      - name: Baseline - reproduce the two specific regressions; controls must pass
-        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
-        run: |
-          & .\python\python.cmd scripts/verify-issue-1367.py baseline
-          if ($LASTEXITCODE -ne 0) { throw 'Baseline Editor evidence gate failed' }
+          $destination = Join-Path $env:RUNNER_TEMP 'issue-1367-evidence'
+          New-Item -ItemType Directory -Force $destination | Out-Null
+          $checkoutEvidence = Join-Path $env:GITHUB_WORKSPACE 'issue-1367-results'
+          if (Test-Path -LiteralPath $checkoutEvidence) {
+            Copy-Item -LiteralPath $checkoutEvidence -Destination (Join-Path $destination 'checkout') -Recurse -Force -ErrorAction Stop
+          }
+          if ($env:DEV_DRIVE_WORKSPACE) {
+            $runtimeEvidence = Join-Path $env:DEV_DRIVE_WORKSPACE 'issue-1367-results'
+            if (Test-Path -LiteralPath $runtimeEvidence) {
+              Copy-Item -LiteralPath $runtimeEvidence -Destination (Join-Path $destination 'execution') -Recurse -Force -ErrorAction Stop
+            }
+          }
+          if (!(Get-ChildItem -LiteralPath $destination -Recurse -File | Select-Object -First 1)) { throw 'No Editor verification evidence available' }
       - name: Upload Editor evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: issue-1367-windows-editor-evidence
-          path: |
-            ${{ github.workspace }}/issue-1367-results/
-            ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}/issue-1367-results/
-          if-no-files-found: warn
+          name: issue-1367-windows-editor-${{ matrix.phase }}-evidence
+          path: ${{ runner.temp }}/issue-1367-evidence/
+          if-no-files-found: error
 
   linux-editor-build:
     if: github.repository == 'NYGsatoshi/o3de' && (github.ref == 'refs/heads/AgentFix/issue-1367-verification-recovery' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'AgentFix/issue-1367-verification-recovery' && github.event.pull_request.base.sha == '71fda1127518944f96b0128ae22fe71f3192d6bd'))

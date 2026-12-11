@@ -9,6 +9,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -89,6 +90,27 @@ def restore_baseline():
     verify_source("baseline")
 
 
+def editor_report(case, name):
+    """A successful process alone is insufficient; require the actual Editor Report."""
+    module = name.removeprefix("test_")
+    reports = {}
+    # Passing cases carry captured stdout in system-out; failures also carry the
+    # actual report in the failure body. Identical duplicate reports are normal.
+    for node in case:
+        if node.tag not in ("system-out", "system-err", "failure"):
+            continue
+        for payload in re.findall(r"JSON_START\((.*?)\)JSON_END", node.text or ""):
+            try:
+                report = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(report, dict) and report.get("name") == module:
+                reports[json.dumps(report, sort_keys=True)] = report
+    if len(reports) != 1:
+        raise RuntimeError(f"{name}: expected one unambiguous native Editor report, found {len(reports)}")
+    return next(iter(reports.values()))
+
+
 def run_tests(phase, build_dir):
     verify_source(phase)
     # Supplemental cases must also be identical in both experiments.
@@ -128,9 +150,13 @@ def run_tests(phase, build_dir):
             raise RuntimeError(f"{phase}: {name} skipped or errored")
         failures = case.findall("failure")
         marker = EXPECTED[name] if phase == "baseline" else None
+        native_report = editor_report(case, name)
+        report_lines = native_report["output"].splitlines()
         if marker is None:
-            if failures:
+            if failures or native_report.get("success") is not True or native_report.get("exception") is not None:
                 raise RuntimeError(f"{phase}: control/fixed test failed: {name}")
+            if not any(line.startswith("[SUCCESS] ") for line in report_lines):
+                raise RuntimeError(f"{phase}: no successful native assertions: {name}")
             outcomes[name] = "passed"
         else:
             if len(failures) != 1:
@@ -138,13 +164,24 @@ def run_tests(phase, build_dir):
             failure = (failures[0].attrib.get("message", "") + "\n" + (failures[0].text or ""))
             if "Test FAILED" not in failure or "[FAILED ] Failure: " + marker not in failure:
                 raise RuntimeError(f"{phase}: not the expected normal assertion failure: {name}")
+            failure_lines = [line for line in report_lines if line.startswith("[FAILED ] ")]
+            exception = native_report.get("exception") or ""
+            if (native_report.get("success") is not False or
+                    failure_lines != ["[FAILED ] Failure: " + marker] or
+                    not exception.rstrip().endswith("editor_python_test_tools.utils.FailFast")):
+                raise RuntimeError(f"{phase}: unexpected native failure or cleanup exception: {name}")
             outcomes[name] = "expected_regression_reproduced"
     if seen != set(EXPECTED):
         raise RuntimeError(f"{phase}: missing cases: {set(EXPECTED) - seen}")
     (output / "evidence.json").write_text(json.dumps({
         "phase": phase, "verification_commit": git("rev-parse", "HEAD"),
         "production_commit": FIX if phase == "fixed" else BASE,
-        "pytest_exit": completed.returncode, "tests": outcomes,
+        "pytest_exit": completed.returncode,
+        "production_blobs": {path: git("hash-object", path) for path in native_paths()},
+        "test_blobs": {path: git("hash-object", path) for path in sorted(set(
+            git("diff", "--name-only", BASE, FIX, "--", EDITOR_TESTS).splitlines() +
+            git("diff", "--name-only", FIX, "HEAD", "--", EDITOR_TESTS).splitlines()))},
+        "tests": outcomes,
     }, indent=2) + "\n", encoding="utf-8")
     print(f"PASS: {phase} evidence gate: {outcomes}")
 

@@ -51,7 +51,9 @@ def EditorWorkflow_Issue1367SplitLayout():
         wait("Fullscreen remains available after fallback", lambda: not window.isVisible())
     finally:
         exit_preview()
-        general.set_view_pane_layout(original_layout)
+        if general.get_view_pane_layout() != original_layout:
+            general.set_view_pane_layout(original_layout)
+        wait("Original layout restored", lambda: general.get_view_pane_layout() == original_layout)
 
 
 if __name__ == "__main__":
