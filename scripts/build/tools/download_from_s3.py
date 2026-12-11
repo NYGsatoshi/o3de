@@ -20,7 +20,12 @@ import os
 import json
 import boto3
 from optparse import OptionParser
-from util import error
+import sys
+
+
+def error(message):
+    print(f'Error: {message}')
+    sys.exit(1)
 
 
 def parse_args():
