@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           sparse-checkout: |
             .github/workflows
             scripts/build/tests
@@ -30,8 +30,15 @@ jobs:
       - name: Verify archive-only production revision
         shell: pwsh
         run: |
-          $parent = git rev-parse HEAD^
-          if ($LASTEXITCODE -ne 0 -or $parent -cne 'b0ce95302c8a325405b7469fa7f3c38d8f4c69ec') { throw "Unexpected verification parent $parent" }
+          $production = 'b0ce95302c8a325405b7469fa7f3c38d8f4c69ec'
+          git merge-base --is-ancestor $production HEAD
+          if ($LASTEXITCODE -ne 0) { throw "Verification branch does not descend from pinned production HEAD $production" }
+          $allowed = @('.github/workflows/pr20230-four-root-archive.yml', 'scripts/build/tests/pr20230_four_root_archive_compare.py')
+          $changed = @(git diff --name-only $production HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect verification diff' }
+          if ($changed.Count -ne $allowed.Count -or @($changed | Where-Object { $_ -cnotin $allowed }).Count -ne 0) {
+            throw "Unexpected verification tree changes: $($changed -join ', ')"
+          }
           $blob = git rev-parse HEAD:.github/workflows/windows-build.yml
           if ($LASTEXITCODE -ne 0 -or $blob -cne 'bc7827741c603b4be70137e833dff9ef7075339e') { throw "Archive workflow blob mismatch" }
           python -m py_compile scripts/build/tests/pr20230_four_root_archive_compare.py
