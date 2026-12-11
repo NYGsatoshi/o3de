@@ -1,0 +1,52 @@
+name: Build-node Python migration qualification
+
+on:
+  push:
+    branches:
+      - test/build-node-python-migration
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  PYTHONNOUSERSITE: '1'
+  AWS_EC2_METADATA_DISABLED: 'true'
+
+jobs:
+  qualify:
+    if: github.repository == 'NYGsatoshi/o3de' && github.ref == 'refs/heads/test/build-node-python-migration'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: Windows, os: windows-2025, python: '3.10.11', variant: original}
+          - {platform: Linux, os: ubuntu-22.04, python: '3.8', variant: original}
+          - {platform: Common, os: macos-15, python: '3.10', variant: original}
+          - {platform: Windows, os: windows-2025, python: '3.14.11', variant: aligned}
+          - {platform: Linux, os: ubuntu-24.04, python: '3.14.11', variant: aligned}
+          - {platform: Common, os: macos-15, python: '3.14.11', variant: aligned}
+          - {platform: Windows, os: windows-2025, python: '3.15.2', variant: aligned}
+          - {platform: Linux, os: ubuntu-24.04, python: '3.15.2', variant: aligned}
+          - {platform: Common, os: macos-15, python: '3.15.2', variant: aligned}
+          - {platform: Windows, os: windows-2025, python: '3.15.3', variant: aligned}
+          - {platform: Linux, os: ubuntu-24.04, python: '3.15.3', variant: aligned}
+          - {platform: Common, os: macos-15, python: '3.15.3', variant: aligned}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/build
+            python
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: ${{ matrix.platform == 'Common' && 'arm64' || 'x64' }}
+      - name: Record interpreter
+        run: python -c "import platform, ssl, sys; print(sys.version); print(platform.platform(), platform.machine()); print(ssl.OPENSSL_VERSION)"
+      - name: Strict dependency and wheel qualification
+        run: python scripts/build/tests/qualify_build_node_python.py ${{ matrix.platform }} --variant ${{ matrix.variant }}
