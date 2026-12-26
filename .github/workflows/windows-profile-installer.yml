@@ -1,0 +1,287 @@
+# Copyright (c) Contributors to the Open 3D Engine Project.
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+# Fork-only workflow. Select the source using source_branch, not the workflow ref.
+name: Windows Profile Installer
+run-name: Windows Profile installer from ${{ inputs.source_branch }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_branch:
+        description: 'Branch in NYGsatoshi/o3de to build (e.g. development)'
+        required: true
+        default: development
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-profile-installer-${{ inputs.source_branch }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.repository == 'NYGsatoshi/o3de'
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      LY_PACKAGE_SERVER_URLS: 'https://prod.packages.o3debinaries.org;https://dev.packages.o3debinaries.org'
+
+    steps:
+      - name: Validate source branch name
+        shell: pwsh
+        env:
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+        run: |
+          git check-ref-format "refs/heads/$env:SOURCE_BRANCH"
+          if ($LASTEXITCODE -ne 0) { throw 'Enter a valid branch name, without refs/heads/.' }
+
+      - name: Checkout selected branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: NYGsatoshi/o3de
+          ref: refs/heads/${{ inputs.source_branch }}
+          persist-credentials: false
+          show-progress: false
+
+      - name: Set up build drive
+        uses: samypr100/setup-dev-drive@b9079d2711b01ed39de859c79c96484bfd80e078 # v3.4.1
+        with:
+          drive-size: 130GB
+          drive-format: NTFS
+          drive-path: D:/installer_dev_drive.vhdx
+          workspace-copy: true
+          trusted-dev-drive: true
+
+      - name: Prepare build paths and fetch LFS assets
+        shell: pwsh
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
+        run: |
+          $source = (Get-Location).Path
+          $thirdParty = Join-Path $source '3rdParty'
+          $o3deHome = Join-Path $source '.o3de'
+          $tempDir = Join-Path $env:DEV_DRIVE 'temp'
+          New-Item -ItemType Directory -Force $thirdParty, $o3deHome, $tempDir | Out-Null
+          $profileHome = Join-Path $env:USERPROFILE '.o3de'
+          if (-not (Test-Path -LiteralPath $profileHome)) {
+            New-Item -ItemType SymbolicLink -Path $profileHome -Target $o3deHome | Out-Null
+          }
+          git lfs install --local
+          if ($LASTEXITCODE -ne 0) { throw 'Git LFS initialization failed.' }
+          git lfs pull
+          if ($LASTEXITCODE -ne 0) { throw 'Git LFS download failed.' }
+          $sha = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $sha -notmatch '^[0-9a-f]{40}$') { throw 'Cannot resolve source commit.' }
+          "SOURCE_SHA=$sha" >> $env:GITHUB_ENV
+          "SOURCE_SHORT_SHA=$($sha.Substring(0,12))" >> $env:GITHUB_ENV
+          "LY_3RDPARTY_PATH=$thirdParty" >> $env:GITHUB_ENV
+          "BUILD_TEMP=$tempDir" >> $env:GITHUB_ENV
+          "INSTALLER_ARTIFACT_DIR=$(Join-Path $source 'installer-artifacts')" >> $env:GITHUB_ENV
+          Get-PSDrive -PSProvider FileSystem
+
+      - name: Set up CMake and CPack
+        uses: lukka/get-cmake@f176ccd3f28bda569c43aae4894f06b2435a3375 # v4.2.3
+        with:
+          cmakeVersion: '4.2.3'
+
+      - name: Ensure matching MSVC toolset
+        shell: pwsh
+        run: |
+          $vs = Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\Enterprise'
+          $toolsets = @(Get-ChildItem "$vs\VC\Tools\MSVC" -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like '14.44.*' })
+          if ($toolsets.Count -eq 0) {
+            $installer = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer\vs_installer.exe'
+            & $installer modify --installPath $vs --add Microsoft.VisualStudio.Component.VC.14.44.x86.x64 --quiet --wait
+            if ($LASTEXITCODE -notin @(0, 3010)) { throw "MSVC installation failed: $LASTEXITCODE" }
+          }
+
+      - name: Set up MSVC x64
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x64
+          toolset: '14.44'
+
+      - name: Locate WiX v3 and verify build tools
+        shell: pwsh
+        run: |
+          $wixRoot = $env:WIX
+          if (-not $wixRoot -or -not (Test-Path (Join-Path $wixRoot 'bin\candle.exe'))) {
+            $candle = Get-Command candle.exe -ErrorAction SilentlyContinue
+            if ($candle) { $wixRoot = Split-Path (Split-Path $candle.Source -Parent) -Parent }
+          }
+          if (-not $wixRoot -or
+              -not (Test-Path (Join-Path $wixRoot 'bin\candle.exe')) -or
+              -not (Test-Path (Join-Path $wixRoot 'bin\light.exe'))) {
+            throw 'WiX Toolset v3 (candle.exe and light.exe) is required.'
+          }
+          "WIX_ROOT=$wixRoot" >> $env:GITHUB_ENV
+          $cmake = (Get-Command cmake.exe -ErrorAction Stop).Source
+          $cpack = Join-Path (Split-Path $cmake -Parent) 'cpack.exe'
+          if (-not (Test-Path $cpack -PathType Leaf)) { throw 'CMake CPack executable not found.' }
+          "O3DE_CPACK=$cpack" >> $env:GITHUB_ENV
+          & $cmake --version
+          if ($LASTEXITCODE -ne 0) { throw 'CMake not available.' }
+          & $cpack --version
+          if ($LASTEXITCODE -ne 0) { throw 'CPack not available.' }
+
+      - name: Bootstrap O3DE Python
+        shell: pwsh
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
+        run: |
+          $env:TEMP = $env:BUILD_TEMP
+          $env:TMP = $env:BUILD_TEMP
+          & .\python\get_python.bat
+          if ($LASTEXITCODE -ne 0) { throw 'O3DE Python setup failed.' }
+
+      - name: Configure Windows Profile SDK
+        shell: pwsh
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
+        run: |
+          $env:TEMP = $env:BUILD_TEMP
+          $env:TMP = $env:BUILD_TEMP
+          # O3DE's installer configuration, without tests, external release
+          # builds or remote S3 publishing.
+          $configureArgs = @(
+            '-S', '.', '-B', 'build/windows-installer',
+            '-G', 'Visual Studio 17 2022', '-A', 'x64', '-T', 'v143,version=14.44',
+            '-DCMAKE_SYSTEM_VERSION=10.0',
+            '-DLY_UNITY_BUILD=ON',
+            '-DLY_MONOLITHIC_GAME=OFF',
+            '-DLY_DISABLE_TEST_MODULES=TRUE',
+            '-DLY_INSTALL_ENABLED=TRUE',
+            '-DLY_PACKAGE_KEEP_AFTER_DOWNLOADING=OFF',
+            '-DO3DE_INSTALL_ENGINE_NAME=o3de-sdk',
+            "-DLY_INSTALLER_WIX_ROOT=$env:WIX_ROOT",
+            '-DLY_INSTALLER_AUTO_GEN_TAG=OFF',
+            '-DLY_INSTALLER_DOWNLOAD_URL=',
+            '-DLY_INSTALLER_LICENSE_URL=',
+            '-DCPACK_UPLOAD_URL='
+          )
+          cmake @configureArgs
+          if ($LASTEXITCODE -ne 0) { throw 'O3DE CMake configure failed.' }
+          if (-not (Test-Path 'build/windows-installer/CPackConfig.cmake' -PathType Leaf)) {
+            throw 'CPack configuration was not generated.'
+          }
+
+      - name: Build Windows Profile SDK
+        shell: pwsh
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
+        run: |
+          $env:TEMP = $env:BUILD_TEMP
+          $env:TMP = $env:BUILD_TEMP
+          cmake --build build/windows-installer --config profile --target ALL_BUILD --parallel 4 -- /nologo
+          if ($LASTEXITCODE -ne 0) { throw 'O3DE Profile build failed.' }
+          foreach ($exe in @('Editor.exe', 'AssetProcessor.exe', 'o3de.exe')) {
+            if (-not (Test-Path "build/windows-installer/bin/profile/$exe" -PathType Leaf)) {
+              throw "Expected SDK executable was not built: $exe"
+            }
+          }
+          Get-PSDrive -PSProvider FileSystem
+
+      - name: Package offline installer with CPack and WiX
+        shell: pwsh
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
+        run: |
+          $env:TEMP = $env:BUILD_TEMP
+          $env:TMP = $env:BUILD_TEMP
+          # Upstream WiX post-build hook copies all MSI, external CABs,
+          # bootstrapper and license reports to CPACK_UPLOAD_DIRECTORY.
+          $build = Join-Path (Get-Location).Path 'build/windows-installer'
+          Push-Location $build
+          try {
+            & $env:O3DE_CPACK --config CPackConfig.cmake -C profile -G WIX -D "CPACK_UPLOAD_DIRECTORY=$env:INSTALLER_ARTIFACT_DIR" -D 'CPACK_UPLOAD_URL='
+            if ($LASTEXITCODE -ne 0) { throw 'CPack/WiX packaging failed.' }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Validate installer payload and write checksums
+        id: verify
+        shell: powershell
+        env:
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+        run: |
+          $dir = $env:INSTALLER_ARTIFACT_DIR
+          $msis = @(Get-ChildItem -LiteralPath $dir -File -Filter '*.msi')
+          $boots = @(Get-ChildItem -LiteralPath $dir -File -Filter '*_installer.exe')
+          $cabs = @(Get-ChildItem -LiteralPath $dir -File -Filter '*.cab')
+          if ($msis.Count -ne 1 -or $boots.Count -ne 1 -or $cabs.Count -eq 0) {
+            throw 'Expected one MSI, one bootstrapper, and external CAB files.'
+          }
+          foreach ($file in @($msis) + @($boots) + @($cabs)) {
+            if ($file.Length -le 0) { throw "Empty installer file: $($file.Name)" }
+          }
+          foreach ($name in @('NOTICES.txt', 'SPDX-License.json')) {
+            if (-not (Test-Path (Join-Path $dir $name) -PathType Leaf)) { throw "Missing license report: $name" }
+          }
+
+          # Inspect the MSI tables without executing the installer.
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $database = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($msis[0].FullName, 0))
+          function Read-MsiColumn([string]$query) {
+            $view = $database.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $database, @($query))
+            [void]$view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
+            try {
+              while ($record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)) {
+                $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, @(1))
+              }
+            } finally {
+              [void]$view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null)
+            }
+          }
+          $fileNames = @(Read-MsiColumn 'SELECT `FileName` FROM `File`' |
+            ForEach-Object { ($_ -split '\|')[-1] })
+          foreach ($name in @('Editor.exe', 'AssetProcessor.exe', 'o3de.exe', 'engine.json', 'get_python.bat')) {
+            if ($fileNames -notcontains $name) { throw "Missing SDK file in MSI: $name" }
+          }
+          $cabinetNames = @(Read-MsiColumn 'SELECT `Cabinet` FROM `Media`' |
+            Where-Object { $_ -and -not $_.StartsWith('#') })
+          if ($cabinetNames.Count -eq 0) { throw 'MSI does not reference any external cabinets.' }
+          foreach ($name in $cabinetNames) {
+            if ([IO.Path]::GetFileName($name) -ne $name -or -not (Test-Path (Join-Path $dir $name) -PathType Leaf)) {
+              throw "Missing or invalid MSI cabinet: $name"
+            }
+          }
+
+          @(
+            'O3DE Windows x64 Profile SDK (unsigned fork build)'
+            "Repository: $env:GITHUB_REPOSITORY"
+            "Source branch: $env:SOURCE_BRANCH"
+            "Source commit: $env:SOURCE_SHA"
+            "Workflow run: $env:GITHUB_RUN_ID"
+            'CMake: 4.2.3; MSVC: 14.44; WiX: 3'
+            ''
+            'Extract the complete Actions ZIP into one directory. Keep all CABs and the MSI together.'
+            'Run the _installer.exe bootstrapper, or open the MSI directly.'
+            'This is a development SDK; monolithic Release binaries are not included.'
+          ) | Set-Content -LiteralPath (Join-Path $dir 'BUILD-INFO.txt') -Encoding UTF8
+
+          $checksums = @(Get-ChildItem -LiteralPath $dir -File | Sort-Object Name |
+            ForEach-Object {
+              $digest = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$digest  $($_.Name)"
+            })
+          $checksums | Set-Content -LiteralPath (Join-Path $dir 'SHA256SUMS.txt') -Encoding ASCII
+          "artifact_name=O3DE-Windows-Profile-Installer-$env:SOURCE_SHORT_SHA" >> $env:GITHUB_OUTPUT
+          "Validated $($fileNames.Count) MSI files, $($cabinetNames.Count) cabinet references." >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload complete Windows installer
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.verify.outputs.artifact_name }}
+          path: ${{ env.INSTALLER_ARTIFACT_DIR }}/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Write download link
+        shell: pwsh
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          "Source commit: $env:SOURCE_SHA" >> $env:GITHUB_STEP_SUMMARY
+          "[Download complete installer]($env:ARTIFACT_URL)" >> $env:GITHUB_STEP_SUMMARY
+          "Extract every file and keep the MSI, CABs, and bootstrapper together. This fork build is not code-signed." >> $env:GITHUB_STEP_SUMMARY
