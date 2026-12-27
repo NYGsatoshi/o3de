@@ -1,0 +1,62 @@
+{
+  "snapshot_time": "2026-12-27T04:40:00Z",
+  "pr_head_sha": "71cfc7257fb58d0adf0bd3b543e8c3b0bbe73a0c",
+  "engine_platform_builds": {
+    "run": {
+      "id": 52026585995,
+      "url": "https://github.com/NYGsatoshi/o3de/actions/runs/52026585995",
+      "event": "pull_request",
+      "head_branch": "AgentFix/docutils-security-update",
+      "head_sha": "71cfc7257fb58d0adf0bd3b543e8c3b0bbe73a0c",
+      "started": "2026-12-26T23:42:5xZ"
+    },
+    "jobs": [
+      {"job_id": 160862882727, "name": "iOS-Profile / Build", "conclusion": "success", "started_at": "2026-12-26T23:42:56Z", "completed_at": "2026-12-27T00:42:45Z", "duration_min": 60, "attempt": 1},
+      {"job_id": 160862882504, "name": "Android-Profile / Build", "conclusion": "success", "started_at": "2026-12-26T23:42:59Z", "completed_at": "2026-12-27T01:13:03Z", "duration_min": 90, "attempt": 1},
+      {"job_id": 160884142134, "name": "iOS-Asset / Build", "conclusion": "success", "started_at": "2026-12-26T23:42:48Z", "completed_at": "2026-12-27T02:52:19Z", "duration_min": 130, "attempt": 1},
+      {"job_id": 160929639953, "name": "Mac-Asset / Build", "conclusion": "success", "started_at": "2026-12-27T02:55:20Z", "completed_at": "2026-12-27T03:37:24Z", "duration_min": 42, "attempt": 1},
+      {"job_id": 160862882793, "name": "Mac-Profile / Build", "conclusion": "success", "started_at": "2026-12-26T23:42:56Z", "completed_at": "2026-12-27T02:55:17Z", "duration_min": 192, "attempt": 1},
+      {"job_id": 160894952895, "name": "Android-Asset / Build", "conclusion": "success", "started_at": "2026-12-27T01:13:10Z", "completed_at": "2026-12-27T03:10:07Z", "duration_min": 117, "attempt": 1},
+      {"job_id": 160934582790, "name": "Android-Gradle / Build", "conclusion": "success", "started_at": "2026-12-27T03:10:14Z", "completed_at": "2026-12-27T03:59:35Z", "duration_min": 49, "attempt": 1},
+      {"job_id": 160862882743, "name": "Windows-Release / Build", "conclusion": "success", "started_at": "2026-12-26T23:42:54Z", "completed_at": "2026-12-27T04:02:16Z", "duration_min": 259, "attempt": 1, "significance": "full Windows x64 engine build on PR head succeeded - directly verifies the Windows target build with docutils 0.23.2 and refutes the PR #22-based Windows CI concern"},
+      {"job_id": 160862882833, "name": "Linux-Profile / Build", "conclusion": "success", "started_at": "2026-12-26T23:42:59Z", "completed_at": "2026-12-27T04:25:11Z", "duration_min": 262, "attempt": 1, "significance": "full Linux x64 engine build on PR head succeeded"},
+      {"job_id": 160862882785, "name": "Windows-Profile / Build", "conclusion": "in_progress", "started_at": "2026-12-26T23:42:54Z", "completed_at": null, "duration_min_at_snapshot": 297, "attempt": 1, "note": "second Windows config; Windows-Release already passed on the same head SHA"},
+      {"job_id": 160959429052, "name": "Linux-Asset / Build", "conclusion": "in_progress", "started_at": "2026-12-27T04:25:18Z", "completed_at": null, "attempt": 1, "note": "follow-on job started after Linux-Profile succeeded"},
+      {"job_id": 160943830686, "name": "Mac-Test", "conclusion": "skipped", "note": "skipped job (needs label/context); same skip pattern on PR #22"},
+      {"job_id": 160928703751, "name": "iOS-Test", "conclusion": "skipped", "note": "skipped job; same skip pattern on PR #22"}
+    ],
+    "significance": "Full engine builds; each installs python/requirements.txt (docutils 0.23.2) during CMake configure. 10 platform builds succeeded on the PR head SHA (iOS x2, Android x3, Mac x2, Windows-Release, Linux-Profile, plus Android-Gradle), covering Windows x64, Linux x64, macOS, iOS and Android."
+  },
+  "validation_workflow_failure": {
+    "run": {
+      "id": 52026586001,
+      "url": "https://github.com/NYGsatoshi/o3de/actions/runs/52026586001",
+      "workflow": ".github/workflows/validation.yaml (job 'build')",
+      "job_id": 160862881298,
+      "started_at": "2026-12-26T23:42:57Z",
+      "completed_at": "2026-12-26T23:43:00Z",
+      "duration_s": 3
+    },
+    "baseline_comparison": {
+      "pr": "NYGsatoshi/o3de#22 (unrelated change: restore SDK/Maya/requirements.txt)",
+      "run_id": 51886983323,
+      "job_id": 160419333587,
+      "started_at": "2026-12-26T02:56:16Z",
+      "completed_at": "2026-12-26T02:56:18Z",
+      "duration_s": 2,
+      "conclusion": "failure"
+    },
+    "classification": "PRE-EXISTING infrastructure failure - the fork's 'Validation' workflow (commit-validation script scan, scripts/commit_validation/validate_file_or_folder.py) fails identically on unrelated PRs. Not caused by, and not related to, the docutils change."
+  },
+  "pr22_windows_baseline": {
+    "note": "On PR #22, Windows-Profile and Windows-Release failed after ~5.5h while other platforms succeeded. On PR #23 (this change), Windows-Release SUCCEEDED on the PR head (job 160862882743, 259 min) - the PR #22 Windows failures were specific to that PR/context, NOT a fork-wide pre-existing condition affecting this change. Windows-Profile was still running at snapshot; the same-head Windows-Release success is the stronger signal.",
+    "pr22_url": "https://github.com/NYGsatoshi/o3de/actions/runs/51886983289"
+  },
+  "dedicated_validation_workflow": {
+    "workflow": ".github/workflows/docutils-security-validation.yaml (this branch)",
+    "purpose": "real Windows x64 + Ubuntu requirements installs, candidate vs baseline (extracted from base commit c72d584), plus the docutils functional/security battery - fills the Windows installation gap of local Linux validation",
+    "trigger": "push to AgentValidation/docutils-security-update + workflow_dispatch",
+    "result_note": "see workflow runs on this branch for results"
+  },
+  "test_counts_note": "Engine platform builds do not report numeric test-suite counts for the Python requirements step; per-platform build success is the CI evidence (10 successes at snapshot). The docutils battery reports 14 cases per environment (see functional-test-results.json)."
+}

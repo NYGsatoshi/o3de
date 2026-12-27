@@ -1,0 +1,26 @@
+{
+  "docutils_references_repo_wide": {
+    "method": "ripgrep over sparse checkout (python/, scripts/build/, .github/) + GitHub code search over o3de/o3de (development)",
+    "files": [
+      "python/requirements.txt (docutils==0.23.2, was 0.15.2, annotation '# botocore')",
+      "scripts/build/build_node/Platform/Common/requirements.txt (docutils==0.23.2, was 0.16, via -r requirements.txt)",
+      "scripts/build/build_node/Platform/Windows/requirements.txt (docutils==0.23.2, was 0.20.1)"
+    ],
+    "direct_imports": "none (search 'import docutils'/'from docutils' over o3de/o3de: 0 results)",
+    "linux_build_node": "scripts/build/build_node/Platform/Linux/requirements.txt contains no docutils"
+  },
+  "consumers": {
+    "python/requirements.txt": "Engine Python package downloaded at CMake configure (python/get_python.cmake) and installed by python/get_python.sh via 'pip.sh install --no-deps -r requirements.txt'",
+    "Common/requirements.txt": "Windows build node pre-SCM environment; install-windows-python3.ps1 runs 'pip3 install -r requirements.txt' from the Common folder (choco Python 3.10.11)",
+    "Windows/requirements.txt": "Windows build node pre-SCM environment (pip-compile with Python 3.10 from an external requirements.in); no in-repo installer references it (externally provisioned)"
+  },
+  "constraint_compatibility": {
+    "checked_versions": {
+      "botocore 1.43.121 (engine)": "requires jmespath/python-dateutil/urllib3 only - no docutils",
+      "botocore 1.29.135 (Windows build-node)": "no docutils dependency",
+      "botocore 1.19.18 (Common build-node)": "requires python-dateutil/jmespath/urllib3 only - no docutils (wheel METADATA verified)"
+    },
+    "conclusion": "No pinned package imposes an upper bound conflicting with docutils 0.23.2; docutils is a legacy direct pin in all three files (historically for botocore/AWS-CLI-era tooling)."
+  },
+  "combined_environment_note": "Common and Windows build-node files are mutually exclusive environments: they pin conflicting versions of 12 packages (boto3, botocore, charset-normalizer, colorama, jmespath, psutil, pytz, pywin32, pyyaml, rsa, s3transfer, six). This is pre-existing and unaffected by the PR."
+}
