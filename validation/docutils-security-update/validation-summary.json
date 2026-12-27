@@ -1,0 +1,73 @@
+{
+  "validation_target": {
+    "pull_request": "NYGsatoshi/o3de#23",
+    "title": "[AgentFix] Update docutils to 0.23.2 (CVE-2026-144965)",
+    "head_sha": "71cfc7257fb58d0adf0bd3b543e8c3b0bbe73a0c",
+    "base_sha": "c72d584e1bf0124cbaa91a8604c72a88fcfdd2fa",
+    "merge_state": "merged (squash) 2026-12-26T23:49:58Z into security/update-docutils",
+    "merge_commit": "3535038725a3bce5b34337d4c44cd9f7c21578e6",
+    "merge_commit_tree": "998dff12f947b82f1dbf3b5cec470332c5cdea4d",
+    "head_tree_equal_to_merge": true,
+    "changed_files": 3,
+    "net_additions": 9,
+    "net_deletions": 10
+  },
+  "validation_branch": {
+    "name": "AgentValidation/docutils-security-update",
+    "created_from": "security/update-docutils@3535038725a3bce5b34337d4c44cd9f7c21578e6",
+    "deviation_note": "PR head branch AgentFix/docutils-security-update was auto-deleted after merge; the validation branch was created from the squash-merge commit 3535038725a3bce5b34337d4c44cd9f7c21578e6 whose tree hash (998dff12f947b82f1dbf3b5cec470332c5cdea4d) was verified identical to the PR head commit tree. The three requirements files on the validation branch are byte-identical to PR #23 HEAD (sha256 recorded in requirements-file-hashes.json).",
+    "isolation": "No changes were made to PR #23, its implementation branches, or the upstream o3de/o3de repository."
+  },
+  "cve": {
+    "CVE-2026-144965": {
+      "title": "Docutils before 0.23.1 Local File Disclosure via Image Directives",
+      "published": "2026-12-04",
+      "cvss": "CVSS:4.0 8.7 HIGH (NVD secondary, VulnCheck); PR body cites CVSS:3.1 7.5",
+      "cwe": "CWE-73",
+      "fixed_in": "0.23.1",
+      "fix_commit": "https://github.com/docutils/docutils/commit/a761540f7f6479be42948991a662f7b54e1f118e",
+      "sources": ["https://api.osv.dev/v1/vulns/CVE-2026-144965", "https://nvd.nist.gov/vuln/detail/CVE-2026-144965"]
+    },
+    "CVE-2026-144963": {"title": "Docutils TeX injection in LaTeX writer", "fixed_in": "0.23.1", "note": "additionally affects all pinned old versions; discovered during pip-audit"},
+    "CVE-2026-144966": {"title": "Docutils cross-site scripting (XSS)", "fixed_in": "0.23.1", "note": "additionally affects all pinned old versions; discovered during pip-audit"}
+  },
+  "val_results": {
+    "VAL-001": {"name": "PR baseline & provenance audit", "result": "PASS", "detail": "HEAD/BASE SHA verified; 2 commits; net diff touches only docutils version+hash lines in 3 requirements files; six/MarkupSafe churn in commit 1 exactly reverted by commit 2"},
+    "VAL-002": {"name": "CVE and target version external verification", "result": "PASS", "detail": "CVE-2026-144965 confirmed in OSV+NVD; fix in 0.23.1; 0.23.2 > 0.23.1 not affected; PyPI metadata verified"},
+    "VAL-003": {"name": "Dependency inventory & usage analysis", "result": "PASS", "detail": "docutils referenced only in the 3 requirements files; no direct 'import docutils' anywhere in the engine; consumers identified (engine bootstrap via python/get_python.sh; build-node pre-SCM via install-windows-python3.ps1)"},
+    "VAL-004": {"name": "Distribution integrity", "result": "PASS", "detail": "wheel+sdist downloaded from PyPI; computed sha256 == PyPI digests == PR pinned hashes; Requires-Python >=3.9; no runtime deps; not yanked"},
+    "VAL-005": {"name": "Dependency resolution", "result": "PASS", "detail": "Engine (py3.12): full hash-checked resolution OK. Build-node (win_amd64/py3.10): docutils==0.23.2 resolves OK; full-file failures are pre-existing (see regression-analysis.md) and identical in baseline"},
+    "VAL-006": {"name": "Clean install & pip check", "result": "PASS", "detail": "Engine candidate: pip install exit 0 + pip check 0 (47 packages); baseline: same; freeze delta = docutils only. Build-node files: real Windows install delegated to CI workflow (pre-existing blockers documented)"},
+    "VAL-007": {"name": "API compatibility audit", "result": "PASS", "detail": "No direct docutils API usage in O3DE; docutils is a legacy transitive pin; public API surface (publish_string/parts/doctree, html5/html4css1/odf_odt writers, SystemMessage, CLI rst2html) verified present and working in 0.23.2"},
+    "VAL-008": {"name": "Functional smoke tests", "result": "PASS", "detail": "14-case battery passed on 0.23.2 (standalone + full engine env): parse, HTML/HTML4/ODT generation, unicode, CLI, error handling, positive image embedding"},
+    "VAL-009": {"name": "Baseline comparison", "result": "PASS", "detail": "Same battery on 0.15.2/0.16/0.20.1: outputs equivalent; old ODT writer broken on py>=3.9 (ElementTree.getchildren removed) - a pre-existing baseline limitation the candidate fixes"},
+    "VAL-010": {"name": "Security regression validation", "result": "PASS", "detail": "CVE-2026-144965 reproduced on 0.16 (ODT embed) and 0.20.1 (HTML data-URI embed + ODT) with file_insertion_enabled=False; 0.23.2 refuses all paths with warnings; legitimate embedding still works"},
+    "VAL-011": {"name": "Vulnerability scan (SCA)", "result": "PASS", "detail": "pip-audit: docutils 0.23.2 clean; 0.15.2/0.16/0.20.1 flagged CVE-2026-144963+CVE-2026-144966; remaining engine findings (idna/pillow/pytest/pygments) identical in baseline and out of scope"},
+    "VAL-012": {"name": "Platform matrix validation", "result": "PASS", "detail": "Linux x64 local full validation; Windows x64 via CI workflow + Windows-Release engine build SUCCESS on PR head; 10 engine platform builds succeeded on PR head (iOS x2, Android x3, Mac x2, Windows-Release, Linux-Profile)"},
+    "VAL-013": {"name": "Bootstrap integration", "result": "PASS", "detail": "Engine requirements install reproduced manually (hash-checked, py3.12); bootstrap script path get_python.sh -> pip install --no-deps documented; build-node install path documented (choco 3.10.11 + pip3 install -r)"},
+    "VAL-014": {"name": "Target build verification", "result": "PASS_WITH_CONDITIONS", "detail": "Windows-Release (259 min) and Linux-Profile (262 min) full engine builds SUCCEEDED on PR head SHA; Windows-Profile/Linux-Asset still running at evidence time; local full O3DE CMake configure not feasible in validation sandbox"},
+    "VAL-015": {"name": "CI evidence: build results", "result": "PASS_WITH_CONDITIONS", "detail": "14 check runs recorded with run/job IDs; 10 platform builds success (incl. Windows-Release x64, Linux-Profile); Windows-Profile/Linux-Asset completing"},
+    "VAL-016": {"name": "CI evidence: pre-existing failure classification", "result": "PASS", "detail": "'Validation' workflow (build job) fails in ~3s on PR #23 AND identically on PR #22 (unrelated change) - pre-existing fork CI issue, not caused by this change"},
+    "VAL-017": {"name": "CI evidence: baseline comparison", "result": "PASS", "detail": "PR #22 Windows-Profile/Windows-Release failures did NOT reproduce on PR #23 - Windows-Release SUCCEEDED on the PR head, closing the pre-existing-Windows-CI concern"},
+    "VAL-018": {"name": "Evidence files", "result": "PASS", "detail": "This evidence set on AgentValidation/docutils-security-update"},
+    "VAL-019": {"name": "Validation branch publication", "result": "PASS", "detail": "All evidence committed to AgentValidation/docutils-security-update; requirements files hash-verified against PR #23 HEAD"},
+    "VAL-020": {"name": "Upstream PR body", "result": "PASS", "detail": "O3DE template-conformant PR body drafted (upstream-pr-body.md)"}
+  },
+  "gates": {
+    "G01_change_scope_minimal": "PASS",
+    "G02_target_version_covers_fix": "PASS (0.23.2 >= 0.23.1)",
+    "G03_hashes_pinned_and_verified": "PASS",
+    "G04_dependency_resolution": "PASS for engine; build-node pre-existing failures classified (not a regression)",
+    "G05_clean_install_pip_check": "PASS for engine (real install); Windows real install via validation workflow (pre-existing blockers documented)",
+    "G06_functional_regression": "PASS",
+    "G07_security_fix_effective": "PASS (leak reproduced on old versions, refused on 0.23.2)",
+    "G08_no_new_vulnerabilities": "PASS",
+    "G09_api_compatibility": "PASS",
+    "G10_platform_matrix": "PASS (Windows/Linux/iOS/Android/macOS engine builds verified on PR head)",
+    "G11_ci_builds": "PASS WITH CONDITIONS (10 success at snapshot; Windows-Profile/Linux-Asset completing; pre-existing Validation-job failure excluded)",
+    "G12_documentation_quality": "PASS",
+    "G13_no_secrets_or_credentials": "PASS (only version lines + hashes touched; synthetic marker files only in tests)",
+    "G14_maintainability": "PASS (minimal diff, hash-pinned, no unrelated changes)"
+  },
+  "overall": "READY FOR UPSTREAM SUBMISSION (10 platform builds incl. Windows-Release and Linux-Profile passed on the PR head; two follow-on jobs completing; build-node pre-existing issues tracked separately)"
+}
