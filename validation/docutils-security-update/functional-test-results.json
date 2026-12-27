@@ -1,0 +1,126 @@
+{
+  "battery": "docutils functional + security v2",
+  "marker": "CVE-2026-144965-SYNTHETIC-SECRET-MARKER-9876543210-DO-NOT-LEAK",
+  "cases": {
+    "du-0.15.2": {
+      "exit_code": 0,
+      "tests": {
+        "import-and-version": {"status": "pass", "detail": "docutils 0.15.2"},
+        "parse-rst-doctree": {"status": "pass", "detail": "sections=1"},
+        "html-generation": {"status": "pass", "detail": "expected content present"},
+        "html4-generation": {"status": "pass", "detail": "writer 'html4css1' ok"},
+        "odt-generation": {"status": "fail", "detail": "AttributeError: '_ElementInterfaceWrapper' object has no attribute 'getchildren'"},
+        "unicode-utf8": {"status": "pass", "detail": "title='Test Document'"},
+        "error-handling-invalid-rst": {"status": "pass", "detail": "warning_lines=0, html_len=14489"},
+        "cli-rst2html": {"status": "pass", "detail": "cli ok via rst2html"},
+        "sec-html-image-loading-embed-file-insertion-disabled": {"status": "pass", "detail": "marker_in_output=False, embed_refused_warning=False"},
+        "sec-html-directive-loading-option-disabled-file-insertion": {"status": "pass", "detail": "marker_in_output=False, embed_refused_warning=False"},
+        "sec-html-txt-file-embed-disabled-file-insertion": {"status": "pass", "detail": "txt_marker_in_output=False, warned=False"},
+        "sec-odt-image-embed-file-insertion-disabled": {"status": "fail", "detail": "AttributeError: '_ElementInterfaceWrapper' object has no attribute 'getchildren'"},
+        "pos-html-embed-enabled-file-insertion": {"status": "pass", "detail": "marker_png_embedded_as_data_uri=False"},
+        "pos-odt-embed-enabled-file-insertion": {"status": "fail", "detail": "AttributeError: '_ElementInterfaceWrapper' object has no attribute 'getchildren'"}
+      },
+      "notes": "ODT writer of 0.15.2 uses ElementTree.getchildren() removed in Python 3.9 - pre-existing incompatibility with modern Python, unrelated to the PR; the candidate (0.23.2) fixes ODT support"
+    },
+    "du-0.16": {
+      "exit_code": 0,
+      "tests": {
+        "import-and-version": {"status": "pass", "detail": "docutils 0.16"},
+        "parse-rst-doctree": {"status": "pass", "detail": "sections=1"},
+        "html-generation": {"status": "pass", "detail": "expected content present"},
+        "html4-generation": {"status": "pass", "detail": "writer 'html4css1' ok"},
+        "odt-generation": {"status": "pass", "detail": "odt ok, members=6"},
+        "unicode-utf8": {"status": "pass", "detail": "title='Test Document'"},
+        "error-handling-invalid-rst": {"status": "pass", "detail": "warning_lines=0, html_len=14953"},
+        "cli-rst2html": {"status": "pass", "detail": "cli ok via rst2html"},
+        "sec-html-image-loading-embed-file-insertion-disabled": {"status": "pass", "detail": "marker_in_output=False, embed_refused_warning=False"},
+        "sec-html-directive-loading-option-disabled-file-insertion": {"status": "pass", "detail": "marker_in_output=False, embed_refused_warning=False"},
+        "sec-html-txt-file-embed-disabled-file-insertion": {"status": "pass", "detail": "txt_marker_in_output=False, warned=False"},
+        "sec-odt-image-embed-file-insertion-disabled": {"status": "pass", "detail": "marker_in_odt=True, pictures=1"},
+        "pos-html-embed-enabled-file-insertion": {"status": "pass", "detail": "marker_png_embedded_as_data_uri=False"},
+        "pos-odt-embed-enabled-file-insertion": {"status": "fail", "detail": "TypeError: can't multiply sequence by non-int of type 'float'"}
+      },
+      "notes": "ODT leak CONFIRMED (marker embedded into Pictures/ despite file_insertion_enabled=False) - CVE-2026-144965 reproduced on the Common build-node baseline; HTML embed vector absent in this version (no embed feature); pos-odt failure is a pre-existing old-writer quirk with unitless width/height"
+    },
+    "du-0.20.1": {
+      "exit_code": 0,
+      "tests": {
+        "import-and-version": {"status": "pass", "detail": "docutils 0.20.1"},
+        "parse-rst-doctree": {"status": "pass", "detail": "sections=1"},
+        "html-generation": {"status": "pass", "detail": "expected content present"},
+        "html4-generation": {"status": "pass", "detail": "writer 'html4css1' ok"},
+        "odt-generation": {"status": "pass", "detail": "odt ok, members=6"},
+        "unicode-utf8": {"status": "pass", "detail": "title='Test Document'"},
+        "error-handling-invalid-rst": {"status": "pass", "detail": "warning_lines=0, html_len=15665"},
+        "cli-rst2html": {"status": "pass", "detail": "cli ok via rst2html"},
+        "sec-html-image-loading-embed-file-insertion-disabled": {"status": "pass", "detail": "marker_in_output=False, embed_refused_warning=False"},
+        "sec-html-directive-loading-option-disabled-file-insertion": {"status": "pass", "detail": "marker_in_output=False, embed_refused_warning=False"},
+        "sec-html-txt-file-embed-disabled-file-insertion": {"status": "pass", "detail": "txt_marker_in_output=True, warned=False"},
+        "sec-odt-image-embed-file-insertion-disabled": {"status": "pass", "detail": "marker_in_odt=True, pictures=1"},
+        "pos-html-embed-enabled-file-insertion": {"status": "pass", "detail": "marker_png_embedded_as_data_uri=True"},
+        "pos-odt-embed-enabled-file-insertion": {"status": "fail", "detail": "TypeError: can't multiply sequence by non-int of type 'float'"}
+      },
+      "notes": "HTML arbitrary-file leak CONFIRMED (txt marker base64-embedded into HTML data URI despite file_insertion_enabled=False) + ODT leak CONFIRMED - CVE-2026-144965 reproduced on the Windows build-node baseline via both writers; positive HTML embed works (attacker and legitimate path share the same code)"
+    },
+    "du-0.23.2": {
+      "exit_code": 0,
+      "tests": {
+        "import-and-version": {"status": "pass", "detail": "docutils 0.23.2"},
+        "parse-rst-doctree": {"status": "pass", "detail": "sections=1"},
+        "html-generation": {"status": "pass", "detail": "expected content present"},
+        "html4-generation": {"status": "pass", "detail": "writer 'html4css1' ok"},
+        "odt-generation": {"status": "pass", "detail": "odt ok, members=6"},
+        "unicode-utf8": {"status": "pass", "detail": "title='Test Document'"},
+        "error-handling-invalid-rst": {"status": "pass", "detail": "warning_lines=0, html_len=16338"},
+        "cli-rst2html": {"status": "pass", "detail": "cli ok via rst2html"},
+        "sec-html-image-loading-embed-file-insertion-disabled": {"status": "pass", "detail": "marker_in_output=False, embed_refused_warning=True"},
+        "sec-html-directive-loading-option-disabled-file-insertion": {"status": "pass", "detail": "marker_in_output=False, embed_refused_warning=True"},
+        "sec-html-txt-file-embed-disabled-file-insertion": {"status": "pass", "detail": "txt_marker_in_output=False, warned=True"},
+        "sec-odt-image-embed-file-insertion-disabled": {"status": "pass", "detail": "marker_in_odt=False, pictures=0"},
+        "pos-html-embed-enabled-file-insertion": {"status": "pass", "detail": "marker_png_embedded_as_data_uri=True"},
+        "pos-odt-embed-enabled-file-insertion": {"status": "pass", "detail": "odt_pictures=1"}
+      },
+      "notes": "CANDIDATE: all security paths refuse embedding with warnings when file insertion disabled; legitimate embedding fully retained (HTML data URI + ODT picture) - CVE-2026-144965 CONTAINED, no functional regression"
+    },
+    "engine-candidate": {
+      "exit_code": 0,
+      "tests": {
+        "import-and-version": {"status": "pass", "detail": "docutils 0.23.2"},
+        "parse-rst-doctree": {"status": "pass", "detail": "sections=1"},
+        "html-generation": {"status": "pass", "detail": "expected content present"},
+        "html4-generation": {"status": "pass", "detail": "writer 'html4css1' ok"},
+        "odt-generation": {"status": "pass", "detail": "odt ok, members=6"},
+        "unicode-utf8": {"status": "pass", "detail": "title='Test Document'"},
+        "error-handling-invalid-rst": {"status": "pass", "detail": "warning_lines=0, html_len=16338"},
+        "cli-rst2html": {"status": "pass", "detail": "cli ok via rst2html"},
+        "sec-html-image-loading-embed-file-insertion-disabled": {"status": "pass", "detail": "marker_in_output=False, embed_refused_warning=True"},
+        "sec-html-directive-loading-option-disabled-file-insertion": {"status": "pass", "detail": "marker_in_output=False, embed_refused_warning=True"},
+        "sec-html-txt-file-embed-disabled-file-insertion": {"status": "pass", "detail": "txt_marker_in_output=False, warned=True"},
+        "sec-odt-image-embed-file-insertion-disabled": {"status": "pass", "detail": "marker_in_odt=False, pictures=0"},
+        "pos-html-embed-enabled-file-insertion": {"status": "pass", "detail": "marker_png_embedded_as_data_uri=True"},
+        "pos-odt-embed-enabled-file-insertion": {"status": "pass", "detail": "odt_pictures=1"}
+      },
+      "notes": "Full engine environment (47 packages, CPython 3.12.16, hash-checked install of python/requirements.txt @ 71cfc72): identical results to standalone 0.23.2 - all PASS, CVE contained"
+    },
+    "engine-baseline": {
+      "exit_code": 0,
+      "tests": {
+        "import-and-version": {"status": "pass", "detail": "docutils 0.15.2"},
+        "parse-rst-doctree": {"status": "pass", "detail": "sections=1"},
+        "html-generation": {"status": "pass", "detail": "expected content present"},
+        "html4-generation": {"status": "pass", "detail": "writer 'html4css1' ok"},
+        "odt-generation": {"status": "fail", "detail": "AttributeError: '_ElementInterfaceWrapper' object has no attribute 'getchildren'"},
+        "unicode-utf8": {"status": "pass", "detail": "title='Test Document'"},
+        "error-handling-invalid-rst": {"status": "pass", "detail": "warning_lines=0, html_len=14489"},
+        "cli-rst2html": {"status": "pass", "detail": "cli ok via rst2html"},
+        "sec-html-image-loading-embed-file-insertion-disabled": {"status": "pass", "detail": "marker_in_output=False, embed_refused_warning=False"},
+        "sec-html-directive-loading-option-disabled-file-insertion": {"status": "pass", "detail": "marker_in_output=False, embed_refused_warning=False"},
+        "sec-html-txt-file-embed-disabled-file-insertion": {"status": "pass", "detail": "txt_marker_in_output=False, warned=False"},
+        "sec-odt-image-embed-file-insertion-disabled": {"status": "fail", "detail": "AttributeError: '_ElementInterfaceWrapper' object has no attribute 'getchildren'"},
+        "pos-html-embed-enabled-file-insertion": {"status": "pass", "detail": "marker_png_embedded_as_data_uri=False"},
+        "pos-odt-embed-enabled-file-insertion": {"status": "fail", "detail": "AttributeError: '_ElementInterfaceWrapper' object has no attribute 'getchildren'"}
+      },
+      "notes": "Baseline engine env (docutils 0.15.2 on CPython 3.12): ODT writer broken (pre-existing; getchildren removed in py3.9); HTML vector absent; candidate fixes ODT support - not a regression"
+    }
+  }
+}
