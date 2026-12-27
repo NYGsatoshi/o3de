@@ -1,0 +1,44 @@
+{
+  "target_platform": "Linux x86_64, CPython 3.12.16, pip 26.3.1 (hash-checked, real install)",
+  "engine_python_requirements": {
+    "command": "pip install -r python/requirements.txt @71cfc72 (candidate)",
+    "exit_code": 0,
+    "pip_check": "exit 0 - No broken requirements found",
+    "docutils_installed": "0.23.2",
+    "package_count": 47,
+    "note": "full hash-checked installation; freeze delta vs baseline = docutils only (0.15.2 -> 0.23.2)"
+  },
+  "build_node_docutils_only": {
+    "command": "pip install --dry-run --only-binary=:all: --platform win_amd64 --python-version 3.10 -r docutils-only-candidate.txt (exact PR lines incl. both pinned hashes)",
+    "exit_code": 0,
+    "result": "Would install docutils-0.23.2"
+  },
+  "build_node_windows_full": {
+    "command": "same as above with full Windows/requirements.txt @71cfc72",
+    "exit_code": 1,
+    "pre_existing_blockers": [
+      "pyxb==1.2.6 (sdist-only; no wheel for win_amd64)",
+      "urllib3==1.26.9 pinned without --hash (violates pip auto require-hashes mode)"
+    ],
+    "baseline_identical": true,
+    "diagnostic_without_blockers": "after dropping pyxb and adding the PyPI hash for urllib3 1.26.9 (diagnostic only), the full remaining closure resolves cleanly on win_amd64/py3.10 including docutils-0.23.2 (exit 0, 20 packages)"
+  },
+  "build_node_common_full": {
+    "command": "same as above with full Common/requirements.txt @71cfc72",
+    "exit_code": 1,
+    "pre_existing_blockers": [
+      "futures==3.3.0 (py2-only wheel; no py3 wheel)",
+      "p4python==2017.2.1615960 (no py3.10-compatible distribution)",
+      "psutil==5.7.3 (no cp310 wheel)",
+      "pywin32==301 (no cp310 wheel)",
+      "dateutil==2.8.1 (package name does not exist on PyPI)",
+      "python-dateutil transitive of botocore 1.19.18 left unpinned once the broken dateutil pin is removed"
+    ],
+    "baseline_identical": true
+  },
+  "combined_common_plus_windows": "NOT installable together - 12 conflicting pins (pre-existing)",
+  "diagnostic_windows_closure_report": {
+    "note": "full resolved set of the Windows build-node file minus the two pre-existing blockers; docutils-0.23.2 co-resolves cleanly",
+    "resolved": ["boto3 1.26.135", "botocore 1.29.135", "jmespath 1.0.1", "python-dateutil 2.8.2", "s3transfer 0.6.1", "urllib3 1.26.9", "certifi 2026.11.20", "charset-normalizer 3.1.0", "colorama 0.4.6", "docutils 0.23.2", "idna 3.7", "Jinja2 3.1.6", "MarkupSafe 3.0.2", "psutil 5.9.5", "pyasn1 0.6.5", "pytz 2023.3", "pywin32 306", "PyYAML 6.0", "requests 2.32.0", "rsa 4.9", "six 1.16.0"]
+  }
+}

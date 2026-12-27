@@ -1,0 +1,24 @@
+{
+  "tool": "pip-audit 2.10.1 (requirements-file mode, --no-deps --disable-pip)",
+  "audited": "engine python/requirements.txt (baseline c72d584, docutils 0.15.2)",
+  "dependency_count": 47,
+  "findings": [
+    {"package": "docutils", "version": "0.15.2", "vuln_id": "CVE-2026-144963", "aliases": ["GHSA-c3cf-rq9c-2hg9"], "fix_versions": ["0.23.1"], "description": "TeX injection in the LaTeX writer via percent-encoded image URIs"},
+    {"package": "docutils", "version": "0.15.2", "vuln_id": "CVE-2026-144966", "aliases": ["GHSA-v94f-35v7-v735"], "fix_versions": ["0.23.1"], "description": "cross-site scripting via image directive"},
+    {"package": "idna", "version": "3.7", "vuln_id": "PYSEC-2026-215", "aliases": ["GHSA-65pc-fj4g-8rjx", "CVE-2026-45409"], "fix_versions": ["3.15"]},
+    {"package": "pillow", "version": "13.0.0", "vuln_id": "CVE-2026-137940", "aliases": ["GHSA-rr9w-vmjp-9cg9"], "fix_versions": []},
+    {"package": "pytest", "version": "8.4.2", "vuln_id": "PYSEC-2026-1845", "aliases": ["GHSA-6w46-j5rx-g56g", "CVE-2025-71176"], "fix_versions": ["9.0.3"]},
+    {"package": "pygments", "version": "2.19.2", "vuln_id": "PYSEC-2026-2987", "aliases": ["CVE-2026-4539", "GHSA-5239-wwwm-4pmq"], "fix_versions": ["2.20.0"]}
+  ],
+  "docutils_findings": [
+    {"vuln_id": "CVE-2026-144963", "fix_versions": ["0.23.1"]},
+    {"vuln_id": "CVE-2026-144966", "fix_versions": ["0.23.1"]}
+  ],
+  "docutils_conclusion": "docutils 0.15.2 flagged for CVE-2026-144963 + CVE-2026-144966 (both fixed in 0.23.1); CVE-2026-144965 itself has unresolved OSV ranges (data-quality limitation) and was verified behaviorally instead - see security-validation-report.md",
+  "per_version_scan": {
+    "docutils 0.15.2": ["CVE-2026-144963", "CVE-2026-144966"],
+    "docutils 0.16": ["CVE-2026-144963", "CVE-2026-144966"],
+    "docutils 0.20.1": ["CVE-2026-144963", "CVE-2026-144966"],
+    "docutils 0.23.2": []
+  }
+}

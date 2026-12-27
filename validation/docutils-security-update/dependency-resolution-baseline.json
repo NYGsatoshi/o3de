@@ -1,0 +1,15 @@
+{
+  "engine_python_requirements": {
+    "command": "pip install -r python/requirements.txt @c72d584 (baseline)",
+    "exit_code": 0,
+    "pip_check": "exit 0 - No broken requirements found",
+    "docutils_installed": "0.15.2",
+    "package_count": 47,
+    "freeze_delta_vs_candidate": "docutils==0.15.2 -> docutils==0.23.2 (the ONLY difference)"
+  },
+  "build_node_full_files": "identical failures to candidate at the same pre-existing blockers (futures/p4python/psutil/pywin32/dateutil for Common; pyxb/urllib3-hash for Windows) - confirms blockers are pre-existing and unrelated to the docutils bump",
+  "diagnostic_windows_closure_report": {
+    "note": "same diagnostic (Windows file minus pyxb, urllib3 hash fixed) on the baseline: docutils-0.20.1 co-resolves; closure otherwise identical",
+    "resolved": ["boto3 1.26.135", "botocore 1.29.135", "jmespath 1.0.1", "python-dateutil 2.8.2", "s3transfer 0.6.1", "urllib3 1.26.9", "certifi 2026.11.20", "charset-normalizer 3.1.0", "colorama 0.4.6", "docutils 0.20.1", "idna 3.7", "Jinja2 3.1.6", "MarkupSafe 3.0.2", "psutil 5.9.5", "pyasn1 0.6.5", "pytz 2023.3", "pywin32 306", "PyYAML 6.0", "requests 2.32.0", "rsa 4.9", "six 1.16.0"]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "tool": "pip-audit 2.10.1 (requirements-file mode, --no-deps --disable-pip)",
+  "audited": "engine python/requirements.txt (candidate 71cfc72, docutils 0.23.2)",
+  "dependency_count": 47,
+  "findings": [
+    {"package": "idna", "version": "3.7", "vuln_id": "PYSEC-2026-215", "aliases": ["GHSA-65pc-fj4g-8rjx", "CVE-2026-45409"], "fix_versions": ["3.15"]},
+    {"package": "pillow", "version": "13.0.0", "vuln_id": "CVE-2026-137940", "aliases": ["GHSA-rr9w-vmjp-9cg9"], "fix_versions": []},
+    {"package": "pytest", "version": "8.4.2", "vuln_id": "PYSEC-2026-1845", "aliases": ["CVE-2025-71176", "GHSA-6w46-j5rx-g56g"], "fix_versions": ["9.0.3"]},
+    {"package": "pygments", "version": "2.19.2", "vuln_id": "PYSEC-2026-2987", "aliases": ["CVE-2026-4539", "GHSA-5239-wwwm-4pmq"], "fix_versions": ["2.20.0"]}
+  ],
+  "docutils_findings": [],
+  "docutils_conclusion": "docutils 0.23.2 has NO known vulnerabilities per OSV/PyPI advisory data"
+}
