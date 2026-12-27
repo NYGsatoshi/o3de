@@ -1,0 +1,15 @@
+{
+  "candidate_head": "71cfc7257fb58d0adf0bd3b543e8c3b0bbe73a0c",
+  "base": "c72d584e1bf0124cbaa91a8604c72a88fcfdd2fa",
+  "sha256_at_candidate": {
+    "python/requirements.txt": "91c9bce8634e2e9245835b5dd277b87034a2b6103d39ef8e3dffd67a703a6bb0",
+    "scripts/build/build_node/Platform/Common/requirements.txt": "f168ca10e3a77fee60f838ca155bc8ff1195fdeafb3dca2b9f77cd4222b54c7a",
+    "scripts/build/build_node/Platform/Windows/requirements.txt": "c9c1aee4d55c225b488b4e6a201a263f71035df7eade7c212be02354b8e50160"
+  },
+  "sha256_at_base": {
+    "python/requirements.txt": "221c2a8a099ae912e8815b8b95563a0bc16ef2a0b6db886af8b72b2b182f3b14",
+    "scripts/build/build_node/Platform/Common/requirements.txt": "813df017a634618e3d279cd246af22208ff07339133a003086db14cf550da3f9",
+    "scripts/build/build_node/Platform/Windows/requirements.txt": "4e2e3f3cf864b4908357a419c392c26248a69316fb303f0e7790b78d77ac2c19"
+  },
+  "note": "Used to tie the validation branch's requirements files to PR #23 HEAD. Verified by the dedicated validation workflow."
+}

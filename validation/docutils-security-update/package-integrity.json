@@ -1,0 +1,33 @@
+{
+  "source": "https://pypi.org/pypi/docutils/0.23.2/json",
+  "files": [
+    {
+      "filename": "docutils-0.23.2-py3-none-any.whl",
+      "size": 635073,
+      "computed_sha256": "6a1fd7a2f948c0f79c004e7667a1e33a7bd201c3eacdcdede797bf5d5ac23d57",
+      "pypi_sha256": "6a1fd7a2f948c0f79c004e7667a1e33a7bd201c3eacdcdede797bf5d5ac23d57",
+      "pinned_sha256": "6a1fd7a2f948c0f79c004e7667a1e33a7bd201c3eacdcdede797bf5d5ac23d57",
+      "match_pypi": true,
+      "match_pinned": true,
+      "packagetype": "bdist_wheel",
+      "upload_time": "2026-12-17T21:28:13.770652Z"
+    },
+    {
+      "filename": "docutils-0.23.2.tar.gz",
+      "size": 2305517,
+      "computed_sha256": "fec9e0c783ddf63dd47727924e28382f5ba2ceae089eb68f150781cd8c4a8bee",
+      "pypi_sha256": "fec9e0c783ddf63dd47727924e28382f5ba2ceae089eb68f150781cd8c4a8bee",
+      "pinned_sha256": "fec9e0c783ddf63dd47727924e28382f5ba2ceae089eb68f150781cd8c4a8bee",
+      "match_pypi": true,
+      "match_pinned": true,
+      "packagetype": "sdist",
+      "upload_time": "2026-12-17T21:28:22.487079Z"
+    }
+  ],
+  "info": {
+    "version": "0.23.2",
+    "requires_python": ">=3.9",
+    "requires_dist": null,
+    "yanked": false
+  }
+}
