@@ -36,6 +36,7 @@
 #include <AzCore/Utils/Utils.h>
 
 #include <AzFramework/IO/LocalFileIO.h>
+#include <AzToolsFramework/Asset/AssetUtils.h>
 
 #include <Atom/ImageProcessing/ImageObject.h>
 #include <Atom/ImageProcessing/ImageProcessingDefines.h>
@@ -175,6 +176,7 @@ namespace UnitTest
         AZStd::unique_ptr<AZ::JsonRegistrationContext> m_jsonRegistrationContext;
         AZStd::unique_ptr<AZ::JsonSystemComponent> m_jsonSystemComponent;
         AZStd::vector<AZStd::unique_ptr<AZ::Data::AssetHandler>> m_assetHandlers;
+        AZStd::unique_ptr<AZ::SettingsRegistryImpl> m_settingsRegistry;
         AZ::IO::Path m_gemFolder;
         AZ::IO::Path m_outputRootFolder;
         AZ::IO::Path m_outputFolder;
@@ -261,6 +263,12 @@ namespace UnitTest
             ASSERT_TRUE(localRegistry.Get(m_gemFolder.Native(), FixedValueString::format("%s/ImageProcessingAtom/Path",
                 AZ::SettingsRegistryMergeUtils::ManifestGemsRootKey)));
 
+            // The supported image extensions come from this gem's registry file
+            m_settingsRegistry = AZStd::make_unique<AZ::SettingsRegistryImpl>();
+            AZ::SettingsRegistry::Register(m_settingsRegistry.get());
+            ASSERT_TRUE(m_settingsRegistry->MergeSettingsFile(
+                (m_gemFolder / "Registry/source_images.setreg").Native(), AZ::SettingsRegistryInterface::Format::JsonMergePatch));
+
             m_outputFolder = m_gemFolder/ "Code/Tests/TestAssets/temp/";
 
             m_defaultSettingFolder = m_gemFolder / "Assets/Config/";
@@ -273,6 +281,12 @@ namespace UnitTest
 
         void TearDown() override
         {
+            if (m_settingsRegistry)
+            {
+                AZ::SettingsRegistry::Unregister(m_settingsRegistry.get());
+                m_settingsRegistry.reset();
+            }
+
             m_gemFolder = AZ::IO::Path{};
             m_outputFolder = AZ::IO::Path{};
             m_defaultSettingFolder = AZ::IO::Path{};
@@ -886,6 +900,67 @@ namespace UnitTest
         checkMip(1, mip1);
     }
 
+    TEST_F(ImageProcessingTest, GeoTiffHeightsAreNormalized)
+    {
+        // The source image is 4x1 with 1 channel ("Band")
+        // Pixel values are:  -2.0 , 0.0 , 6.0, and FLOAT_MIN (meaning 'no data')
+        // When these values are normalized between 0 - 1, they should be 0.0, 0.25, 1.0, and 0.0.
+        // The "ModelPixelScale" in the image is [1, 1, 3.0]
+      
+        // The current loader multiplies each band by the Z scale and then normalizes the first band.
+        // However, we only have 1 band in the test image, so the multiplication operation is hidden by the
+        // normalization, and we end up with a single result between 0-1.
+        const auto path = m_testFileFolder / "elevation.tif";
+        IImageObjectPtr image(LoadImageFromFile(path.Native()));
+        ASSERT_TRUE(image);
+        ASSERT_EQ(image->GetPixelFormat(), ePixelFormat_R32F);
+        ASSERT_EQ(image->GetPixelCount(0), 4);
+        AZ::u8* data = nullptr;
+        AZ::u32 pitch = 0;
+        image->GetImagePointer(0, data, pitch);
+        const auto* values = reinterpret_cast<const float*>(data);
+        EXPECT_FLOAT_EQ(values[0], 0.0f);
+        EXPECT_FLOAT_EQ(values[1], 0.25f);
+        EXPECT_FLOAT_EQ(values[2], 1.0f);
+        EXPECT_FLOAT_EQ(values[3], 0.0f);
+    }
+
+    TEST_F(ImageProcessingTest, GeoTiffMultiBandLoadsExpectedValues)
+    {
+        // The source image has 2 bands (channels, so red, and green technically) and is a 2x1 image.
+        // Band 0:
+        //   10.0  20.0
+        // Band 1:
+        //    5.0  25.0
+        // The "ModelPixelScale" in the image is [1, 1, 2.0]
+        // While all bands are multiplied by the Z scale (2.0), only the first band
+        // is normalized between 0-1.  When normalizing, it uses the the min and max of all bands,
+        // so in this case, the min would end up being band 1's min and max, not band 0.
+        // This is why we end up with 0.25 and 0.75 being the results in the final image for band 0,
+        // not 0.0 and 1.0
+
+        const auto path = m_testFileFolder / "elevation_multiband.tif";
+        IImageObjectPtr image(LoadImageFromFile(path.Native()));
+        ASSERT_TRUE(image);
+        ASSERT_EQ(image->GetPixelFormat(), ePixelFormat_R32G32B32A32F);
+        ASSERT_EQ(image->GetPixelCount(0), 2);
+        AZ::u8* data = nullptr;
+        AZ::u32 pitch = 0;
+        image->GetImagePointer(0, data, pitch);
+        const auto* values = reinterpret_cast<const float*>(data);
+
+        // The result is a 2x1 image with 4 channels per pixel, with each pixel being a full
+        // R G B A (32bit float)
+        //                            Band 0    Band 1   Default Default
+        constexpr float expected[] = { 0.25f,   10.0f,     0.0f, 1.0f,    // Pixel 0 (R G B A)
+                                       0.75f,   50.0f,     0.0f, 1.0f };  // Pixel 1 (R G B A)
+       
+        for (size_t i = 0; i < AZStd::size(expected); ++i)
+        {
+            EXPECT_FLOAT_EQ(values[i], expected[i]) << "index " << i;
+        }
+    }
+
     TEST_F(ImageProcessingTest, ExrLoader_LoadsSingleAndPartialRgbaChannelLayouts)
     {
         AZ::Test::ScopedAutoTempDirectory tempDirectory;
@@ -917,6 +992,89 @@ namespace UnitTest
         EXPECT_FLOAT_EQ(pixel[1], 0.5f);
         EXPECT_FLOAT_EQ(pixel[2], 0.0f);
         EXPECT_FLOAT_EQ(pixel[3], 1.0f);
+    }
+
+    TEST_F(ImageProcessingTest, ConvertPixelFormatReturnsExactFormatAndPreservesSource)
+    {
+        AZStd::unique_ptr<IImageObject> source(IImageObject::CreateImage(4, 4, 2, ePixelFormat_R8));
+        source->ClearColor(1.f, 1.f, 1.f, 1.f);
+        auto copy = source->ConvertPixelFormat(ePixelFormat_R8);
+        ASSERT_TRUE(copy);
+        EXPECT_NE(copy.get(), source.get());
+        EXPECT_TRUE(source->CompareImage(copy));
+        EXPECT_FALSE(source->ConvertPixelFormat(ePixelFormat_Unknown));
+        EXPECT_FALSE(source->ConvertPixelFormat(ePixelFormat_R32));
+
+        auto rgba = source->ConvertPixelFormat(ePixelFormat_R8G8B8A8);
+        ASSERT_TRUE(rgba);
+        EXPECT_EQ(source->GetPixelFormat(), ePixelFormat_R8);
+        source.reset();
+        EXPECT_EQ(ConvertImageForPreview(rgba), rgba);
+        EXPECT_EQ(rgba->GetPixelFormat(), ePixelFormat_R8G8B8A8);
+        ASSERT_EQ(rgba->GetMipCount(), 2);
+        for (AZ::u32 mip = 0; mip < rgba->GetMipCount(); ++mip)
+        {
+            AZ::u8* pixels = nullptr;
+            AZ::u32 pitch = 0;
+            rgba->GetImagePointer(mip, pixels, pitch);
+            EXPECT_EQ(pitch, rgba->GetWidth(mip) * 4);
+            for (size_t i = 0; i < rgba->GetMipBufSize(mip); ++i)
+            {
+                EXPECT_EQ(pixels[i], 255);
+            }
+        }
+    }
+
+    TEST_F(ImageProcessingTest, ConvertPixelFormatPreservesFloatSourceWhenCompressingNormals)
+    {
+        const IImageObjectPtr source(IImageObject::CreateImage(4, 4, 1, ePixelFormat_R32G32B32A32F));
+        source->ClearColor(0.25f, 0.5f, 1.f, 1.f);
+        const IImageObjectPtr original(source->Clone());
+
+        auto compressed = source->ConvertPixelFormat(ePixelFormat_BC5s);
+        ASSERT_TRUE(compressed);
+        EXPECT_EQ(compressed->GetPixelFormat(), ePixelFormat_BC5s);
+        EXPECT_TRUE(source->CompareImage(original));
+    }
+
+    TEST_F(ImageProcessingTest, ConvertPixelFormatSkipsRowPaddingAcrossVolumeSlices)
+    {
+        const IImageObjectPtr source(IImageObject::CreateImage(2, 2, 2, 1, ePixelFormat_R8));
+        AZ::u8* data = nullptr;
+        AZ::u32 pitch = 0;
+        source->GetImagePointer(0, data, pitch);
+        auto* padded = new AZ::u8[16]{ 10, 20, 99, 99, 30, 40, 99, 99, 50, 60, 99, 99, 70, 80, 99, 99 };
+        source->SetMipData(0, padded, 16, 4);
+        delete[] data;
+
+        const auto rgba = source->ConvertPixelFormat(ePixelFormat_R8G8B8A8);
+        ASSERT_TRUE(rgba);
+        ASSERT_EQ(rgba->GetDepth(0), 2);
+        rgba->GetImagePointer(0, data, pitch);
+        ASSERT_EQ(data[pitch], 30);
+        EXPECT_EQ(data[2 * pitch], 50);
+        EXPECT_EQ(data[3 * pitch + 4], 80);
+
+        const auto copy = source->ConvertPixelFormat(ePixelFormat_R8);
+        EXPECT_TRUE(source->CompareImage(copy));
+    }
+
+    TEST_F(ImageProcessingTest, ConvertPixelFormatRejectsBcVolumeCompressionAndDecompression)
+    {
+        const IImageObjectPtr rgba(IImageObject::CreateImage(4, 4, 2, 1, ePixelFormat_R8G8B8A8));
+        rgba->ClearColor(0.25f, 0.5f, 0.75f, 1.f);
+        const IImageObjectPtr bc(IImageObject::CreateImage(4, 4, 2, 1, ePixelFormat_BC1));
+        AZ::u8* data = nullptr;
+        AZ::u32 pitch = 0;
+        bc->GetImagePointer(0, data, pitch);
+        memset(data, 0, bc->GetMipBufSize(0));
+
+        AZ_TEST_START_TRACE_SUPPRESSION;
+        EXPECT_FALSE(rgba->ConvertPixelFormat(ePixelFormat_BC1));
+        EXPECT_FALSE(bc->ConvertPixelFormat(ePixelFormat_R8G8B8A8));
+        EXPECT_FALSE(rgba->ConvertPixelFormat(ePixelFormat_BC7));
+        EXPECT_FALSE(rgba->ConvertPixelFormat(ePixelFormat_BC6UH));
+        AZ_TEST_STOP_TRACE_SUPPRESSION(8);
     }
 
     TEST_F(ImageProcessingTest, ExrLoader_RejectsMultipleArbitraryChannels)
@@ -1144,6 +1302,88 @@ namespace UnitTest
         }
     }
         
+    TEST_F(ImageProcessingTest, IspcCompressionPreservesColorAndAlphaAcrossMips)
+    {
+        constexpr EPixelFormat formats[] = {
+            ePixelFormat_BC3,
+            ePixelFormat_BC6UH,
+            ePixelFormat_BC7,
+            ePixelFormat_BC7t,
+        };
+        constexpr ICompressor::EQuality qualities[] = {
+            ICompressor::eQuality_Preview,
+            ICompressor::eQuality_Fast,
+            ICompressor::eQuality_Normal,
+            ICompressor::eQuality_Slow,
+        };
+
+        for (const auto format : formats)
+        {
+            SCOPED_TRACE(format);
+            const auto compressor = ICompressor::FindCompressor(format, ColorSpace::sRGB, true);
+            const auto decoder = ICompressor::FindCompressor(format, ColorSpace::sRGB, false);
+            ASSERT_TRUE(compressor);
+            ASSERT_STREQ(compressor->GetName(), "ISPCCompressor");
+            ASSERT_TRUE(decoder);
+            const auto inputFormat = compressor->GetSuggestedUncompressedFormat(format, ePixelFormat_R8G8B8A8);
+            const auto outputFormat = decoder->GetSuggestedUncompressedFormat(format, inputFormat);
+            const auto inputPixels = CreatePixelOperation(inputFormat);
+            const auto outputPixels = CreatePixelOperation(outputFormat);
+            ASSERT_TRUE(inputPixels);
+            ASSERT_TRUE(outputPixels);
+            IImageObjectPtr source(IImageObject::CreateImage(16, 8, 2, inputFormat));
+            float redByMip[] = { 0.75f, 0.25f };
+            if (format == ePixelFormat_BC6UH)
+            {
+                redByMip[0] = 4.0f;
+            }
+            for (AZ::u32 mip = 0; mip < source->GetMipCount(); ++mip)
+            {
+                AZ::u8* pixels{};
+                AZ::u32 pitch{};
+                source->GetImagePointer(mip, pixels, pitch);
+                const AZ::u32 stride = pitch / source->GetWidth(mip);
+                for (AZ::u32 offset = 0; offset < source->GetMipBufSize(mip); offset += stride)
+                {
+                    inputPixels->SetRGBA(pixels + offset, redByMip[mip], 0.5f, 0.125f, 0.25f);
+                }
+            }
+
+            for (const auto quality : qualities)
+            {
+                SCOPED_TRACE(quality);
+                ICompressor::CompressOption option;
+                option.compressQuality = quality;
+                option.discardAlpha = format == ePixelFormat_BC7;
+                const auto compressed = compressor->CompressImage(source, format, &option);
+                ASSERT_TRUE(compressed);
+                const auto decoded = decoder->DecompressImage(compressed, outputFormat);
+                ASSERT_TRUE(decoded);
+                ASSERT_EQ(decoded->GetMipCount(), 2u);
+                for (AZ::u32 mip = 0; mip < decoded->GetMipCount(); ++mip)
+                {
+                    SCOPED_TRACE(mip);
+                    AZ::u8* pixels{};
+                    AZ::u32 pitch{};
+                    decoded->GetImagePointer(mip, pixels, pitch);
+                    float r{}, g{}, b{}, a{};
+                    outputPixels->GetRGBA(pixels, r, g, b, a);
+                    EXPECT_NEAR(r, redByMip[mip], 0.04f);
+                    EXPECT_NEAR(g, 0.5f, 0.02f);
+                    EXPECT_NEAR(b, 0.125f, 0.02f);
+                    if (format == ePixelFormat_BC3 || format == ePixelFormat_BC7t)
+                    {
+                        EXPECT_NEAR(a, 0.25f, 0.01f);
+                    }
+                    else if (format == ePixelFormat_BC7)
+                    {
+                        EXPECT_NEAR(a, 1.0f, 0.01f);
+                    }
+                }
+            }
+        }
+    }
+
     TEST_F(ImageProcessingTest, Test_ConvertAllAstc_Success)
     {
         // Compress/Decompress to all astc formats (LDR)

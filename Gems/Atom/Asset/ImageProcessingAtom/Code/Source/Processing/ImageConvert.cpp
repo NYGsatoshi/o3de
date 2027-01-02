@@ -714,10 +714,6 @@ namespace ImageProcessingAtom
                 if (CPixelFormats::GetInstance().IsImageSizeValid(ePixelFormat_BC1, m_image->Get()->GetWidth(0),
                     m_image->Get()->GetHeight(0), false))
                 {
-                    //get image in RGB space
-                    ImageToProcess imageProcess(m_image->Get());
-                    imageProcess.LinearToGamma();
-
                     ICompressor::CompressOption option;
                     option.compressQuality = ICompressor::eQuality_Preview;
                     option.rgbWeight = m_input->m_presetSetting.GetColorWeight();
@@ -1022,16 +1018,12 @@ namespace ImageProcessingAtom
 
     IImageObjectPtr ConvertImageForPreview(IImageObjectPtr image)
     {
-        if (!image)
+        // The preview code expects R8G8B8A8 format.
+        if (!image || image->GetPixelFormat() == ePixelFormat_R8G8B8A8)
         {
-            return IImageObjectPtr();
+            return image;
         }
-
-        ImageToProcess imageToProcess(image);
-        imageToProcess.ConvertFormat(ePixelFormat_R8G8B8A8);
-        IImageObjectPtr previewImage = imageToProcess.Get();
-
-        return previewImage;
+        return image->ConvertPixelFormat(ePixelFormat_R8G8B8A8);
     }
 
     IImageObjectPtr GetUncompressedLinearImage(IImageObjectPtr ddsImage)
@@ -1129,12 +1121,16 @@ namespace ImageProcessingAtom
         }
 
         //compress and decompress in linear space
-        ImageToProcess processLinear(originImage);
-        processLinear.SetCompressOption(option);
-        processLinear.ConvertFormat(ePixelFormat_BC1);
-        processLinear.ConvertFormat(ePixelFormat_R32G32B32A32F);
-
-        errorLinear = GetErrorBetweenImages(originImage, processLinear.Get());
+        {
+            // Intentionally open a scope so that the image memory is dropped
+            // We only want to compare the linear-space error, so we don't need
+            // the image to hang around.
+            ImageToProcess processLinear(originImage);
+            processLinear.SetCompressOption(option);
+            processLinear.ConvertFormat(ePixelFormat_BC1);
+            processLinear.ConvertFormat(ePixelFormat_R32G32B32A32F);
+            errorLinear = GetErrorBetweenImages(originImage, processLinear.Get());
+        }
 
         //compress and decompress in sRGB space, then convert back to linear space to compare to original image
         ImageToProcess processSrgb(originImage);

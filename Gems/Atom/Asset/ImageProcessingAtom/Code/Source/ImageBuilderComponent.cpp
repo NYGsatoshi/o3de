@@ -20,6 +20,7 @@
 #include <Processing/ImageToProcess.h>
 #include <Processing/PixelFormatInfo.h>
 #include <AzFramework/API/ApplicationAPI.h>
+#include <AzToolsFramework/Asset/AssetUtils.h>
 #include <AzCore/Serialization/EditContextConstants.inl>
 #include <QFile>
 
@@ -66,17 +67,18 @@ namespace ImageProcessingAtom
         AssetBuilderSDK::AssetBuilderDesc builderDescriptor;
         builderDescriptor.m_name = "Atom Image Builder";
 
-        for (int i = 0; i < s_TotalSupportedImageExtensions; i++)
+        for (const AZStd::string& extension : AzToolsFramework::AssetUtils::GetSupportedSourceImageExtensions())
         {
-            builderDescriptor.m_patterns.push_back(AssetBuilderSDK::AssetBuilderPattern(s_SupportedImageExtensions[i], AssetBuilderSDK::AssetBuilderPattern::PatternType::Wildcard));
+            builderDescriptor.m_patterns.push_back(AssetBuilderSDK::AssetBuilderPattern("*." + extension, AssetBuilderSDK::AssetBuilderPattern::PatternType::Wildcard));
         }
+        AZ_Error("Image Processing", !builderDescriptor.m_patterns.empty(),
+            "No source image extensions found at %s in the Settings Registry, so no images will be processed.",
+            AzToolsFramework::AssetUtils::SupportedSourceImageExtensionsKey);
 
         builderDescriptor.m_busId = azrtti_typeid<ImageBuilderWorker>();
         builderDescriptor.m_createJobFunction = AZStd::bind(&ImageBuilderWorker::CreateJobs, &m_imageBuilder, AZStd::placeholders::_1, AZStd::placeholders::_2);
         builderDescriptor.m_processJobFunction = AZStd::bind(&ImageBuilderWorker::ProcessJob, &m_imageBuilder, AZStd::placeholders::_1, AZStd::placeholders::_2);
-        // Version 35 - Added MipmapChain and StreamingImage allocator
-        // Version 36 - Fixed channel order, cubemaps, partial blocks and 24-bit output for DDS files
-        builderDescriptor.m_version = 36;
+        builderDescriptor.m_version = 37; // Updated BC7 alpha compression with ispc-texture-compressor 2.0.0
         builderDescriptor.m_analysisFingerprint = ImageProcessingAtom::BuilderSettingManager::Instance()->GetAnalysisFingerprint();
         m_imageBuilder.BusConnect(builderDescriptor.m_busId);
         AssetBuilderSDK::AssetBuilderBus::Broadcast(&AssetBuilderSDK::AssetBuilderBusTraits::RegisterBuilderInformation, builderDescriptor);
@@ -135,14 +137,7 @@ namespace ImageProcessingAtom
 
     IImageObjectPtr BuilderPluginComponent::LoadImagePreview(const AZStd::string& filePath)
     {
-        IImageObjectPtr image(LoadImageFromFile(filePath));
-        if (image)
-        {
-            ImageToProcess imageToProcess(image);
-            imageToProcess.ConvertFormat(ePixelFormat_R8G8B8A8);
-            return imageToProcess.Get();
-        }
-        return image;
+        return ConvertImageForPreview(LoadImage(filePath));
     }
 
     IImageObjectPtr BuilderPluginComponent::CreateImage(
